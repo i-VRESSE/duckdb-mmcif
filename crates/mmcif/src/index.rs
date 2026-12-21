@@ -185,6 +185,16 @@ impl<'a> Category<'a> {
         })
     }
 
+    /// The number of rows, if it is known without reading the values. `None` for
+    /// a loop until the first call of [`Category::row_count`].
+    pub fn known_row_count(&self) -> Option<usize> {
+        if self.is_loop() {
+            self.entry.row_count.get().copied()
+        } else {
+            Some(1)
+        }
+    }
+
     /// The rows. Each row has one cell for each column. A cell is `None` if the
     /// file has no value there, for example in an incomplete last row.
     pub fn rows(&self) -> Rows<'a> {
@@ -597,6 +607,18 @@ mod tests {
                 Some("quoted value")
             ]]
         );
+    }
+
+    #[test]
+    fn a_row_count_is_known_only_after_a_count() {
+        let index = index("data_b\nloop_\n_a.x\n1\n2\n_b.y 9\n");
+        let a = index.category("a").unwrap();
+        assert_eq!(a.known_row_count(), None);
+        assert_eq!(a.row_count(), 2);
+        // The index keeps the count, not the `Category`.
+        let again = index.category("a").unwrap();
+        assert_eq!(again.known_row_count(), Some(2));
+        assert_eq!(index.category("b").unwrap().known_row_count(), Some(1));
     }
 
     #[test]
