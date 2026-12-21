@@ -320,7 +320,7 @@ fn line_ending_before(text: &[u8], at: usize) -> &'static [u8] {
 }
 
 fn is_blank_in_line(byte: u8) -> bool {
-    byte != b'\n' && is_space(byte)
+    matches!(byte, b' ' | b'\t' | b'\r')
 }
 
 /// The first position at or after `at` that is not a blank in the line.
