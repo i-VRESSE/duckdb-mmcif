@@ -241,7 +241,7 @@ save_
         self.assertIs(metadata["single"]["is_single_row"], True)
 
     def test_shipped_metadata(self):
-        with gzip.open(ROOT / "dict/mmcif_categories.tsv.gz", "rt") as source:
+        with gzip.open(ROOT / "crates/mmcif/dict/mmcif_categories.tsv.gz", "rt") as source:
             rows = [line.rstrip("\n").split("\t") for line in source if not line.startswith("#")]
         flags = {category: value for category, field, value in rows if field == "is_single_row"}
         for category in ("entry", "cell", "struct", "struct_keywords", "symmetry"):
