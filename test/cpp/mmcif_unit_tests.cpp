@@ -14,6 +14,8 @@
 #include "mmcif_file.hpp"
 #include "mmcif_index.hpp"
 #include "mmcif_patch.hpp"
+#include "mmcif_reader.hpp"
+#include "mmcif_rust.hpp"
 #include "mmcif_table_functions.hpp"
 #include "mmcif_write_store.hpp"
 #include "duckdb/execution/execution_context.hpp"
@@ -825,15 +827,15 @@ TEST_CASE("mmcif scan progress counts completed files without reading ahead", "[
 		expected = {25.0, 25.0, 75.0, 100.0};
 	}
 	SECTION("file-discovered mode counts its category readers") {
-		vector<shared_ptr<MmcifIndex>> indexes;
+		vector<shared_ptr<MmcifReader>> readers;
 		for (auto &path : paths) {
-			indexes.push_back(MmcifIndex::Load(path, nullptr));
+			readers.push_back(MmcifReader::Load(path, nullptr));
 		}
-		MmcifBindFiles(bind, paths, indexes, "atom_site");
+		MmcifBindFiles(bind, paths, readers, "atom_site");
 		expected = {0.0, 0.0, 200.0 / 3.0, 100.0};
 	}
 	SECTION("single-file attached reader") {
-		MmcifBindIndex(bind, MmcifIndex::Load(large.Str(), nullptr), "atom_site");
+		MmcifBindFiles(bind, {large.Str()}, {MmcifReader::Load(large.Str(), nullptr)}, "atom_site");
 		expected = {0.0, 0.0, 100.0};
 		counts = {STANDARD_VECTOR_SIZE, 1, 0};
 	}
@@ -888,27 +890,26 @@ TEST_CASE("mmcif cardinality prefers observed counts without counting uncached l
 		REQUIRE(stats->estimated_cardinality == expected);
 		REQUIRE_FALSE(stats->has_max_cardinality);
 	};
-	auto index = MmcifIndex::Load(loop.Str(), nullptr);
-	auto category = index->FindCategory("cell");
+	auto reader = MmcifReader::Load(loop.Str(), nullptr);
+	auto category = reader->FindCategory("cell").GetIndex();
 	MmcifBindData attached;
-	MmcifBindIndex(attached, index, "cell");
+	MmcifBindFiles(attached, {loop.Str()}, {reader}, "cell");
 	check(attached, 1);
-	REQUIRE(category->row_count.load() == idx_t(-1));
+	REQUIRE_FALSE(reader->GetKnownRowCount(category).IsValid());
 	// A dictionary singleton may actually have two rows. Observed counts win.
-	REQUIRE(index->GetRowCount(*category) == 2);
+	REQUIRE(reader->GetRowCount(category) == 2);
 	check(attached, 2);
 
-	auto empty_index = MmcifIndex::Load(empty.Str(), nullptr);
-	REQUIRE(empty_index->GetRowCount(*empty_index->FindCategory("cell")) == 0);
-	auto single_index = MmcifIndex::Load(single.Str(), nullptr);
+	auto empty_reader = MmcifReader::Load(empty.Str(), nullptr);
+	REQUIRE(empty_reader->GetRowCount(empty_reader->FindCategory("cell").GetIndex()) == 0);
+	auto single_reader = MmcifReader::Load(single.Str(), nullptr);
 	MmcifBindData files;
 	MmcifBindFiles(files, {loop.Str(), empty.Str(), single.Str(), missing.Str()},
-	               {index, empty_index, single_index, MmcifIndex::Load(missing.Str(), nullptr)}, "cell");
+	               {reader, empty_reader, single_reader, MmcifReader::Load(missing.Str(), nullptr)}, "cell");
 	check(files, 3); // two loop rows + zero empty rows + one single-tag row
-	REQUIRE(single_index->FindCategory("cell")->row_count.load() == idx_t(-1));
 
 	MmcifBindData write;
-	write.store = index->Materialize();
+	write.store = MmcifIndex::Load(loop.Str(), nullptr)->Materialize();
 	write.write_category = write.store->FindCategory("cell");
 	check(write, 2);
 	write.store->AddRow(*write.write_category, {"C"});
@@ -957,7 +958,7 @@ TEST_CASE("parallel mmcif workers keep independent cursors and completed-file pr
 		REQUIRE(function.table_scan_progress(context, &bind, global.get()) == Approx(progress));
 	};
 	// Worker two reaches a later duplicate of the large file while worker one
-	// still has unread rows in the first instance of the same cached index.
+	// still has unread rows in the first instance of the same cached reader.
 	scan(*first, STANDARD_VECTOR_SIZE, 0.0, "0");
 	scan(*second, 1, 0.0, "last");
 	scan(*second, STANDARD_VECTOR_SIZE, 50.0, "0");
@@ -983,4 +984,143 @@ TEST_CASE("parallel mmcif workers keep independent cursors and completed-file pr
 		REQUIRE_THROWS_AS(function.function(context, input, output), InterruptException);
 		context.ClearInterrupt();
 	}
+}
+
+// ---------------------------------------------------------------------------
+// The C interface of the Rust crate (mmcif_ffi.h). Its Rust tests cover the
+// results; this checks that C++ and Rust agree on the types.
+// ---------------------------------------------------------------------------
+
+TEST_CASE("mmcif_ffi opens an index and returns errors", "[mmcif][ffi]") {
+	const std::string file = "data_t\nloop_\n_c.x\n_c.y\n1 2\n3 4\n";
+
+	MmcifFfiIndex *index = nullptr;
+	REQUIRE(mmcif_ffi_index_open(MmcifToBytes(file), nullptr, &index) == nullptr);
+	REQUIRE(index != nullptr);
+	size_t category = 9;
+	REQUIRE(mmcif_ffi_category_find(index, MmcifToBytes("C"), &category));
+	REQUIRE(category == 0);
+	REQUIRE(MmcifToString(mmcif_ffi_column_name(index, category, 1)) == "y");
+	size_t rows = 0;
+	REQUIRE_FALSE(mmcif_ffi_known_row_count(index, category, &rows));
+	REQUIRE(mmcif_ffi_row_count(index, category, &rows) == nullptr);
+	REQUIRE(rows == 2);
+
+	auto scan = mmcif_ffi_scan_new(index, category);
+	const size_t columns[] = {1};
+	MmcifFfiBytes cells[3];
+	REQUIRE(mmcif_ffi_scan_next(index, scan, columns, 1, cells, 3, &rows) == nullptr);
+	REQUIRE(rows == 2);
+	REQUIRE(MmcifToString(cells[0]) == "2");
+	REQUIRE(MmcifToString(cells[1]) == "4");
+	mmcif_ffi_scan_free(scan);
+	mmcif_ffi_index_free(index);
+
+	const std::string name = "missing";
+	auto block = MmcifToBytes(name);
+	index = nullptr;
+	auto error = mmcif_ffi_index_open(MmcifToBytes(file), &block, &index);
+	REQUIRE(error != nullptr);
+	REQUIRE(index == nullptr);
+	REQUIRE(mmcif_ffi_error_kind(error) == MmcifFfiErrorKind_InvalidInput);
+	REQUIRE(MmcifToString(mmcif_ffi_error_message(error)) == "data block 'missing' not present in file");
+	mmcif_ffi_error_free(error);
+}
+
+TEST_CASE("mmcif_ffi gives dictionary information", "[mmcif][ffi]") {
+	const std::string category = "atom_site";
+	const std::string item = "Cartn_x";
+
+	REQUIRE(mmcif_ffi_dictionary_item_type(MmcifToBytes(category), MmcifToBytes(item)) == MmcifFfiItemType_Float);
+	auto info = mmcif_ffi_dictionary_category_info(MmcifToBytes(category));
+	REQUIRE_FALSE(MmcifToString(info.description).empty());
+	REQUIRE(info.group_count > 0);
+	REQUIRE(info.is_single_row == MmcifFfiAnswer_No);
+	auto link = mmcif_ffi_dictionary_relationship(0);
+	REQUIRE_FALSE(MmcifToString(link.parent_category).empty());
+	REQUIRE_FALSE(MmcifToString(link.child_item).empty());
+	auto url = mmcif_ffi_dictionary_item_url(MmcifToBytes(category), MmcifToBytes(item));
+	REQUIRE(Contains(MmcifToString(mmcif_ffi_string_bytes(url)), "/Items/_atom_site.Cartn_x.html"));
+	mmcif_ffi_string_free(url);
+}
+
+// ---------------------------------------------------------------------------
+// MmcifReader (mmcif_reader.hpp)
+// ---------------------------------------------------------------------------
+
+TEST_CASE("MmcifReader describes a data block", "[mmcif][reader]") {
+	TempCif cif("reader.cif", "data_first\nloop_\n_q.a\n_q.b\n1 2\n3 4\n_s.x 5\ndata_Second\n_t.y 6\n");
+	auto reader = MmcifReader::Load(cif.Str(), nullptr);
+	REQUIRE(reader->GetDataBlockName() == "first");
+	REQUIRE(reader->GetDataBlockNames() == vector<string> {"first", "Second"});
+	REQUIRE(reader->CategoryCount() == 2);
+	REQUIRE(reader->GetCategoryName(1) == "s");
+	REQUIRE_FALSE(reader->FindCategory("missing").IsValid());
+	auto q = reader->FindCategory("Q").GetIndex();
+	REQUIRE(q == 0);
+	REQUIRE(reader->GetColumns(q) == vector<string> {"a", "b"});
+	REQUIRE_FALSE(reader->GetKnownRowCount(q).IsValid());
+	REQUIRE(reader->GetRowCount(q) == 2);
+	REQUIRE(reader->GetKnownRowCount(q).GetIndex() == 2);
+	REQUIRE(reader->GetKnownRowCount(1).GetIndex() == 1);
+
+	const string name = "SECOND";
+	auto second = MmcifReader::Load(cif.Str(), nullptr, &name);
+	REQUIRE(second != reader);
+	REQUIRE(second->GetDataBlockName() == "Second");
+	REQUIRE(second->FindCategory("t").IsValid());
+}
+
+TEST_CASE("MmcifReader throws DuckDB exceptions", "[mmcif][reader]") {
+	const string text = "data_a\n_q.x 1\ndata_A\n_q.x 2\n";
+	TempCif cif("reader_errors.cif", text);
+	string name = "missing";
+	REQUIRE_THROWS_AS(MmcifReader::Load(cif.Str(), nullptr, &name), InvalidInputException);
+	REQUIRE_THROWS_WITH(MmcifReader::Load(cif.Str(), nullptr, &name),
+	                    Catch::Contains("mmcif: data block 'missing' not present in file"));
+	name = "a";
+	REQUIRE_THROWS_WITH(MmcifReader::Load(cif.Str(), nullptr, &name),
+	                    Catch::Contains("mmcif: data block 'a' is ambiguous"));
+	TempCif gzip("reader_errors.cif.gz", "\x1f\x8b\x08 not gzip");
+	REQUIRE_THROWS_AS(MmcifReader::Load(gzip.Str(), nullptr), IOException);
+	REQUIRE_THROWS_AS(MmcifReader::Load("no_such_file.cif", nullptr), IOException);
+	// A '%' in a message is not a format.
+	name = "%s%d";
+	REQUIRE_THROWS_WITH(MmcifReader::Load(cif.Str(), nullptr, &name), Catch::Contains("'%s%d'"));
+}
+
+TEST_CASE("MmcifReader is cached until the file changes", "[mmcif][reader][cache]") {
+	TempCif cif("reader_cache.cif", "data_b\n_q.a 1\n");
+	auto first = MmcifReader::Load(cif.Str(), nullptr);
+	REQUIRE(MmcifReader::Load(cif.Str(), nullptr) == first);
+	{
+		std::ofstream ofs(cif.Str(), std::ios::binary | std::ios::trunc);
+		ofs << "data_c\n_q.a 1\n"; // the same size
+	}
+	auto second = MmcifReader::Load(cif.Str(), nullptr);
+	REQUIRE(second != first);
+	REQUIRE(second->GetDataBlockName() == "c");
+	MmcifReader::InvalidateCache(cif.Str());
+	REQUIRE(MmcifReader::Load(cif.Str(), nullptr) != second);
+}
+
+TEST_CASE("MmcifReaderScan reads the selected columns in chunks", "[mmcif][reader]") {
+	std::string content = "data_b\nloop_\n_q.a\n_q.b\n";
+	for (idx_t row = 0; row <= STANDARD_VECTOR_SIZE; row++) {
+		content += std::to_string(row) + (row % 2 ? " ?\n" : " 'x y'\n");
+	}
+	TempCif cif("reader_scan.cif", content);
+	auto reader = MmcifReader::Load(cif.Str(), nullptr);
+	MmcifReaderScan scan(reader, 0, {1, 0});
+	REQUIRE(scan.Next() == STANDARD_VECTOR_SIZE);
+	REQUIRE(MmcifToString(scan.GetCells(0)[0]) == "x y");
+	REQUIRE(scan.GetCells(0)[1].data == nullptr);
+	REQUIRE(MmcifToString(scan.GetCells(1)[1]) == "1");
+	REQUIRE(scan.Next() == 1);
+	REQUIRE(MmcifToString(scan.GetCells(1)[0]) == std::to_string(STANDARD_VECTOR_SIZE));
+	REQUIRE(scan.Next() == 0);
+
+	MmcifReaderScan count(reader, 0, {});
+	REQUIRE(count.Next() == STANDARD_VECTOR_SIZE);
+	REQUIRE(count.Next() == 1);
 }

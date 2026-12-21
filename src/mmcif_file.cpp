@@ -15,6 +15,7 @@
 
 #include "mmcif_index.hpp"
 #include "mmcif_patch.hpp"
+#include "mmcif_reader.hpp"
 
 namespace duckdb {
 
@@ -97,6 +98,7 @@ void MmcifFile::Persist(const MmcifWriteStore &store, const string &path, Client
 	// The file on disk changed: drop the process-level index cache entry so a
 	// re-attach / reload re-reads instead of materializing a stale store.
 	MmcifIndex::InvalidateCache(path);
+	MmcifReader::InvalidateCache(path);
 }
 
 } // namespace duckdb

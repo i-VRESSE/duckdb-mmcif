@@ -246,11 +246,11 @@ TableFunction MmcifTableEntry::GetScanFunction(ClientContext &context, unique_pt
 		result->store = store;
 		result->write_category = cat;
 		for (auto &col : result->column_names) {
-			result->column_types.push_back(DictionaryIndex::Get().LookupType(table_name, col));
+			result->column_types.push_back(DictionaryIndex::LookupType(table_name, col));
 		}
 	} else {
-		// Read-only: shared lazy index, streamed scan. No materialization.
-		MmcifBindIndex(*result, catalog->GetIndex(&context), table_name);
+		// Read-only: shared reader, streamed scan. No materialization.
+		MmcifBindFiles(*result, {catalog->path}, {catalog->GetReader(&context)}, table_name);
 	}
 
 	bind_data = std::move(result);
@@ -268,10 +268,10 @@ TableStorageInfo MmcifTableEntry::GetStorageInfo(ClientContext &context) {
 		auto cat = catalog->ReadStore(context)->FindCategory(table_name);
 		result.cardinality = cat ? cat->rows.size() : 0;
 	} else {
-		auto index = catalog->GetIndex(&context);
-		auto cat = index->FindCategory(table_name);
+		auto reader = catalog->GetReader(&context);
+		auto cat = reader->FindCategory(table_name);
 		// Exact cardinality, computed lazily once per category (cached).
-		result.cardinality = cat ? index->GetRowCount(*cat) : 0;
+		result.cardinality = cat.IsValid() ? reader->GetRowCount(cat.GetIndex()) : 0;
 	}
 	return result;
 }
@@ -324,14 +324,13 @@ void MmcifSchemaEntry::Alter(CatalogTransaction transaction, AlterInfo &info) {
 	throw BinderException("mmcif databases are read-only - cannot ALTER");
 }
 
-static ColumnDefinition MmcifColumnDefinition(DictionaryIndex &dictionary, const string &table_name,
-                                              const string &column_name) {
-	ColumnDefinition result(Identifier(column_name), dictionary.LookupType(table_name, column_name));
-	result.SetComment(Value(dictionary.GetItemUrl(table_name, column_name)));
+static ColumnDefinition MmcifColumnDefinition(const string &table_name, const string &column_name) {
+	ColumnDefinition result(Identifier(column_name), DictionaryIndex::LookupType(table_name, column_name));
+	result.SetComment(Value(DictionaryIndex::GetItemUrl(table_name, column_name)));
 	return result;
 }
 
-MmcifTableEntry &MmcifSchemaEntry::GetTableEntry(CatalogTransaction transaction, const string &entry_name) {
+optional_ptr<CatalogEntry> MmcifSchemaEntry::GetTableEntry(CatalogTransaction transaction, const string &entry_name) {
 	// Parallel duckdb_tables/duckdb_columns scans can populate this cache
 	// concurrently. Protect lookup and insertion so entries stay unique/alive.
 	lock_guard<mutex> guard(tables_lock);
@@ -342,23 +341,21 @@ MmcifTableEntry &MmcifSchemaEntry::GetTableEntry(CatalogTransaction transaction,
 	// table_entry that segfaults the DELETE/UPDATE binder.
 	auto existing = tables.find(entry_name);
 	if (existing != tables.end()) {
-		return *existing->second;
+		return existing->second.get();
 	}
-	auto *columns = this->catalog->FindColumns(transaction.context, entry_name);
-	if (!columns) {
-		throw BinderException("mmcif: category '%s' not present in file '%s'", entry_name.c_str(),
-		                      this->catalog->path.c_str());
+	auto columns = this->catalog->FindColumns(transaction.context, entry_name);
+	if (columns.empty()) {
+		return nullptr;
 	}
 	CreateTableInfo info(*this, Identifier(entry_name));
-	auto &dict = DictionaryIndex::Get();
-	info.comment = Value(dict.GetCategoryUrl(entry_name));
-	for (auto &col : *columns) {
-		info.columns.AddColumn(MmcifColumnDefinition(dict, entry_name, col));
+	info.comment = Value(DictionaryIndex::GetCategoryUrl(entry_name));
+	for (auto &col : columns) {
+		info.columns.AddColumn(MmcifColumnDefinition(entry_name, col));
 	}
 	auto entry = make_uniq<MmcifTableEntry>(ParentCatalog(), *this, info, entry_name, this->catalog);
 	auto *result = entry.get();
 	tables[entry_name] = std::move(entry);
-	return *result;
+	return result;
 }
 
 void MmcifSchemaEntry::Scan(ClientContext &context, CatalogType type,
@@ -366,10 +363,10 @@ void MmcifSchemaEntry::Scan(ClientContext &context, CatalogType type,
 	if (type != CatalogType::TABLE_ENTRY) {
 		return; // mmcif exposes only tables
 	}
-	auto categories = catalog->GetIndex(&context)->GetCategoryNames();
+	auto categories = catalog->GetCategoryNames(context);
 	auto transaction = GetCatalogTransaction(context);
 	for (auto &category : categories) {
-		callback(GetTableEntry(transaction, category));
+		callback(*GetTableEntry(transaction, category));
 	}
 }
 void MmcifSchemaEntry::Scan(CatalogType type, const std::function<void(CatalogEntry &)> &callback) {
@@ -385,11 +382,7 @@ optional_ptr<CatalogEntry> MmcifSchemaEntry::LookupEntry(CatalogTransaction tran
 	if (lookup_info.GetCatalogType() != CatalogType::TABLE_ENTRY) {
 		return nullptr;
 	}
-	auto entry_name = lookup_info.GetEntryName();
-	if (!catalog->FindColumns(transaction.context, entry_name)) {
-		return nullptr;
-	}
-	return &GetTableEntry(transaction, entry_name);
+	return GetTableEntry(transaction, lookup_info.GetEntryName());
 }
 
 // ---------------------------------------------------------------------------
@@ -399,25 +392,39 @@ optional_ptr<CatalogEntry> MmcifSchemaEntry::LookupEntry(CatalogTransaction tran
 MmcifCatalog::MmcifCatalog(AttachedDatabase &db_p, string path_p, bool write_mode_p, ClientContext &context,
                            unique_ptr<string> data_block_p)
     : Catalog(db_p), path(std::move(path_p)), data_block(std::move(data_block_p)), write_mode(write_mode_p) {
-	if (write_mode || data_block) {
-		index = MmcifIndex::Load(path, &context, data_block.get());
-		if (write_mode) {
-			write_store = index->Materialize();
-		}
+	if (write_mode) {
+		write_store = MmcifIndex::Load(path, &context, data_block.get())->Materialize();
+	} else if (data_block) {
+		GetReader(&context); // an unknown data block fails at ATTACH
 	}
 }
 
-const std::vector<string> *MmcifCatalog::FindColumns(optional_ptr<ClientContext> context, const string &table_name) {
-	auto cat = GetIndex(context)->FindCategory(table_name);
-	return cat ? &cat->columns : nullptr;
+vector<string> MmcifCatalog::FindColumns(optional_ptr<ClientContext> context, const string &table_name) {
+	if (write_mode) {
+		lock_guard<mutex> l(write_lock);
+		auto cat = write_store->FindCategory(table_name);
+		return cat ? vector<string>(cat->columns.begin(), cat->columns.end()) : vector<string>();
+	}
+	auto reader = GetReader(context);
+	auto cat = reader->FindCategory(table_name);
+	return cat.IsValid() ? reader->GetColumns(cat.GetIndex()) : vector<string>();
 }
 
-shared_ptr<MmcifIndex> MmcifCatalog::GetIndex(optional_ptr<ClientContext> context) {
-	lock_guard<mutex> l(index_lock);
-	if (!index) {
-		index = MmcifIndex::Load(path, context, data_block.get());
+vector<string> MmcifCatalog::GetCategoryNames(ClientContext &context) {
+	if (write_mode) {
+		lock_guard<mutex> l(write_lock);
+		auto names = write_store->GetCategoryNames();
+		return vector<string>(names.begin(), names.end());
 	}
-	return index;
+	return GetReader(&context)->GetCategoryNames();
+}
+
+shared_ptr<MmcifReader> MmcifCatalog::GetReader(optional_ptr<ClientContext> context) {
+	lock_guard<mutex> l(reader_lock);
+	if (!reader) {
+		reader = MmcifReader::Load(path, context, data_block.get());
+	}
+	return reader;
 }
 
 shared_ptr<MmcifWriteStore> MmcifCatalog::ReadStore(ClientContext &context) {

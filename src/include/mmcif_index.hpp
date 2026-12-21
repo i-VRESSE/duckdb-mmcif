@@ -256,9 +256,6 @@ public:
 
 	// Category names, in file order.
 	vector<string> GetCategoryNames() const;
-	const vector<unique_ptr<MmcifCategory>> &GetCategories() const {
-		return categories;
-	}
 
 	// Exact row count for a category, computed lazily once by
 	// value-scanning the loop range without materializing strings.

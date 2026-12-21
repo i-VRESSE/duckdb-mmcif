@@ -9,5 +9,5 @@ mod tokenizer;
 pub use dictionary::{CategoryInfo, Dictionary, ItemType, Relationship};
 pub use document::{Document, Table, TableMut};
 pub use error::Error;
-pub use index::{Category, Index, Rows};
+pub use index::{Category, Cursor, Index, Rows};
 pub use tokenizer::{Token, Tokenizer};

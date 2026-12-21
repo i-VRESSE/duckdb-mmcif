@@ -136,11 +136,14 @@ impl Index {
 
     /// The first category with this name. Upper and lower case are the same.
     pub fn category(&self, name: impl AsRef<[u8]>) -> Option<Category<'_>> {
-        let position = self.category_position(name.as_ref())?;
+        let position = self.category_position(name)?;
         Some(self.category_at(position))
     }
 
-    pub(crate) fn category_position(&self, name: &[u8]) -> Option<usize> {
+    /// The position in [`Index::categories`] of the first category with this name.
+    /// Upper and lower case are the same.
+    pub fn category_position(&self, name: impl AsRef<[u8]>) -> Option<usize> {
+        let name = name.as_ref();
         self.categories
             .iter()
             .position(|entry| entry.name.eq_ignore_ascii_case(name))
@@ -185,29 +188,83 @@ impl<'a> Category<'a> {
         })
     }
 
+    /// The number of rows, if it is known without reading the values. `None` for
+    /// a loop until the first call of [`Category::row_count`].
+    pub fn known_row_count(&self) -> Option<usize> {
+        if self.is_loop() {
+            self.entry.row_count.get().copied()
+        } else {
+            Some(1)
+        }
+    }
+
     /// The rows. Each row has one cell for each column. A cell is `None` if the
     /// file has no value there, for example in an incomplete last row.
     pub fn rows(&self) -> Rows<'a> {
-        self.rows_in(self.entry.data.clone())
-    }
-
-    fn rows_in(&self, range: Range<usize>) -> Rows<'a> {
         Rows {
             category: *self,
-            tokens: Tokenizer::with_range(self.text, range),
-            done: false,
+            cursor: self.cursor(),
+        }
+    }
+
+    /// A cursor before the first row, for [`Category::read_row`].
+    pub fn cursor(&self) -> Cursor {
+        Cursor { rest: self.range() }
+    }
+
+    /// Reads the next row into `row`, which you can use again for each row.
+    /// Returns `false` if there are no more rows. The cells are the same as those
+    /// of [`Category::rows`].
+    ///
+    /// # Panics
+    ///
+    /// Panics if `row` does not have one cell for each column. It can also panic
+    /// if the cursor comes from another category.
+    // Not `#[inline]`: that makes a scan about 30% slower.
+    pub fn read_row(&self, cursor: &mut Cursor, row: &mut [Option<Token<'a>>]) -> bool {
+        let entry = self.entry;
+        assert_eq!(row.len(), entry.columns.len(), "one cell for each column");
+        row.fill(None);
+        if cursor.rest.is_empty() {
+            return false;
+        }
+        if !self.is_loop() {
+            for single in &entry.singles {
+                row[single.column] = Token::from_range(self.text, single.value.clone());
+            }
+            cursor.rest.start = cursor.rest.end;
+            return true;
+        }
+        let mut tokens = Tokenizer::with_range(self.text, cursor.rest.clone());
+        let mut has_row = false;
+        // The last row can be incomplete, and has fewer tokens then.
+        for &column in &entry.loop_columns {
+            let Some(token) = tokens.next() else {
+                break;
+            };
+            row[column] = Some(token);
+            has_row = true;
+        }
+        cursor.rest.start = tokens.position();
+        has_row
+    }
+
+    /// Where the rows are, from the first to the last.
+    fn range(&self) -> Range<usize> {
+        match self.singles() {
+            [] => self.entry.data.clone(),
+            [only] => only.tag.start..only.value.end,
+            [first, .., last] => first.tag.start..last.value.end,
         }
     }
 
     /// Where each row is: from its first value to the end of its last value. The
     /// row of a category that is not a loop starts at its first tag.
     pub(crate) fn row_ranges(&self) -> Vec<Range<usize>> {
-        let mut ranges = Vec::new();
-        if let [first, ..] = self.singles() {
-            let last = self.singles().last().unwrap_or(first);
-            ranges.push(first.tag.start..last.value.end);
-            return ranges;
+        if !self.is_loop() {
+            return vec![self.range()];
         }
+        let mut ranges = Vec::new();
         let others = self.entry.loop_columns.len() - 1;
         let mut tokens = self.tokens();
         while let Some(first) = tokens.next() {
@@ -220,7 +277,10 @@ impl<'a> Category<'a> {
     /// The cells of the row at `range`, which comes from
     /// [`Category::row_ranges`].
     pub(crate) fn row(&self, range: Range<usize>) -> Vec<Option<Token<'a>>> {
-        self.rows_in(range).next().expect("the range has a row")
+        let mut row = vec![None; self.entry.columns.len()];
+        let has_row = self.read_row(&mut Cursor { rest: range }, &mut row);
+        assert!(has_row, "the range has a row");
+        row
     }
 
     /// Whether the row at `range` has a place for a value in `column`. It reads
@@ -261,8 +321,7 @@ impl<'a> Category<'a> {
             .collect()
     }
 
-    /// Where the values of a loop are. The end is 0 if the header of the loop has
-    /// a second category after this one.
+    /// Where the values of a loop are.
     pub(crate) fn data(&self) -> Range<usize> {
         self.entry.data.clone()
     }
@@ -282,42 +341,28 @@ impl<'a> Category<'a> {
     }
 }
 
+/// A place between two rows of a [`Category`]. It has only positions, so you can
+/// keep it without a borrow of the [`Index`].
+#[derive(Debug, Clone)]
+pub struct Cursor {
+    /// Where the rows are that were not read yet.
+    rest: Range<usize>,
+}
+
 /// Iterates over the rows of a [`Category`].
 #[derive(Debug, Clone)]
 pub struct Rows<'a> {
     category: Category<'a>,
-    tokens: Tokenizer<'a>,
-    /// Only for a category that is not a loop. A loop is done when it has no
-    /// more tokens.
-    done: bool,
+    cursor: Cursor,
 }
 
 impl<'a> Iterator for Rows<'a> {
     type Item = Vec<Option<Token<'a>>>;
 
     fn next(&mut self) -> Option<Self::Item> {
-        if self.done {
-            return None;
-        }
-        let Category { text, entry } = self.category;
-        let mut row = vec![None; entry.columns.len()];
-        if entry.is_loop() {
-            for (position, &column) in entry.loop_columns.iter().enumerate() {
-                let Some(token) = self.tokens.next() else {
-                    if position == 0 {
-                        return None;
-                    }
-                    break;
-                };
-                row[column] = Some(token);
-            }
-        } else {
-            self.done = true;
-            for single in &entry.singles {
-                row[single.column] = Token::from_range(text, single.value.clone());
-            }
-        }
-        Some(row)
+        let mut row = vec![None; self.category.entry.columns.len()];
+        let has_row = self.category.read_row(&mut self.cursor, &mut row);
+        has_row.then_some(row)
     }
 }
 
@@ -443,8 +488,9 @@ impl<'a> Builder<'a> {
             let column = entry.column(item);
             entry.loop_columns.push(column);
             entry.loop_start = loop_start;
-            // Also correct for an empty loop, which has no first data line.
-            entry.data.start = next;
+            // Empty until the data starts. It stays empty if there is no data, or if
+            // the header has a second category.
+            entry.data = next..next;
             return next;
         }
 
@@ -600,6 +646,18 @@ mod tests {
     }
 
     #[test]
+    fn a_row_count_is_known_only_after_a_count() {
+        let index = index("data_b\nloop_\n_a.x\n1\n2\n_b.y 9\n");
+        let a = index.category("a").unwrap();
+        assert_eq!(a.known_row_count(), None);
+        assert_eq!(a.row_count(), 2);
+        // The index keeps the count, not the `Category`.
+        let again = index.category("a").unwrap();
+        assert_eq!(again.known_row_count(), Some(2));
+        assert_eq!(index.category("b").unwrap().known_row_count(), Some(1));
+    }
+
+    #[test]
     fn a_comment_does_not_end_a_loop() {
         let index = index("data_b\nloop_\n_c.x\n1\n2\n# inside the loop\n3\n");
         assert_eq!(index.category("c").unwrap().row_count(), 3);
@@ -619,6 +677,36 @@ mod tests {
         assert_eq!(p.row_count(), 2);
         assert_eq!(p.rows().nth(1).unwrap()[1], None);
         assert_eq!(rows(&index, "p")[1], [Some("3"), None]);
+    }
+
+    #[test]
+    fn a_cursor_reads_the_same_rows_without_a_borrow() {
+        let index =
+            index("data_b\nloop_\n_p.a\n_p.b\n1\n;x\n;\n3 # c\n?\n5\nloop_\n_e.a\n_s.x\n7\n_s.y\n");
+        for name in ["p", "e", "s"] {
+            let mut cursor = index.category(name).unwrap().cursor();
+            let mut read = Vec::new();
+            loop {
+                let category = index.category(name).unwrap();
+                let mut row = vec![None; category.columns().len()];
+                if !category.read_row(&mut cursor, &mut row) {
+                    // It stays at the end.
+                    assert!(!category.read_row(&mut cursor, &mut row));
+                    break;
+                }
+                read.push(row);
+            }
+            let rows: Vec<_> = index.category(name).unwrap().rows().collect();
+            assert_eq!(read, rows);
+        }
+        assert_eq!(index.category("p").unwrap().rows().count(), 3);
+        // The cells of the row before do not stay.
+        for name in ["p", "s"] {
+            let category = index.category(name).unwrap();
+            let (mut cursor, mut row) = (category.cursor(), [None; 2]);
+            while category.read_row(&mut cursor, &mut row) {}
+            assert_eq!(row, [None; 2]);
+        }
     }
 
     #[test]

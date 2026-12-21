@@ -1,43 +1,35 @@
-// Dictionary type index: lazy singleton loaded from the embedded
-// gzip'd TSV artifacts (crates/mmcif/dict/*.tsv.gz, embedded at build time). Type keys are
-// "_category.item"; relationships are (parent_item, child_item) pairs where
-// each item is a "_category.item" key carrying both the category (table) and
-// the data item (column).
+// The bundled dictionary, which is in the Rust crate (crates/mmcif/dict). Upper
+// and lower case are the same in all names given here.
 
 #pragma once
 
-#include "duckdb/common/case_insensitive_map.hpp"
 #include "duckdb/common/string.hpp"
 #include "duckdb/common/types.hpp"
-
-#include <string>
-#include <utility>
-#include <vector>
+#include "duckdb/common/vector.hpp"
 
 namespace duckdb {
 
+// The values of the child item refer to values of the parent item.
+struct MmcifRelationship {
+	string parent_category;
+	string parent_item;
+	string child_category;
+	string child_item;
+};
+
 class DictionaryIndex {
 public:
-	static DictionaryIndex &Get();
-
-	// "_category.item" -> DuckDB type; unknown -> VARCHAR
-	LogicalType LookupType(const string &category, const string &column) const;
+	// The DuckDB type of an item; unknown -> VARCHAR
+	static LogicalType LookupType(const string &category, const string &column);
 	// Documentation page in the defining bundled dictionary (base or extension).
-	string GetCategoryUrl(const string &category) const;
+	static string GetCategoryUrl(const string &category);
 	// Documentation page for an item in its defining bundled dictionary.
-	string GetItemUrl(const string &category, const string &column) const;
+	static string GetItemUrl(const string &category, const string &column);
 
-	const std::vector<std::pair<std::string, std::string>> &GetRelationships() const;
-	// Complete category item names, in stable dictionary-artifact order.
-	const vector<string> *GetColumns(const string &category) const;
-
-private:
-	DictionaryIndex();
-
-	case_insensitive_map_t<LogicalType> types;
-	case_insensitive_map_t<vector<string>> columns;
-	case_insensitive_map_t<string> documentation;
-	std::vector<std::pair<std::string, std::string>> relationships;
+	static vector<MmcifRelationship> GetRelationships();
+	// Complete category item names, in stable dictionary-artifact order. Empty
+	// if the category is unknown.
+	static vector<string> GetColumns(const string &category);
 };
 
 } // namespace duckdb

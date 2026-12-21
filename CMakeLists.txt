@@ -14,9 +14,6 @@ set(CMAKE_CXX_STANDARD
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
 include_directories(src/include)
-set(MMCIF_GEN "${CMAKE_CURRENT_BINARY_DIR}/mmcif-gen")
-file(MAKE_DIRECTORY ${MMCIF_GEN})
-include_directories(${MMCIF_GEN})
 
 # The CIF code in Rust (crates/), built with cargo. Corrosion finds the Rust
 # target for the platform, except for WASM.
@@ -33,36 +30,6 @@ FetchContent_MakeAvailable(Corrosion)
 corrosion_import_crate(MANIFEST_PATH Cargo.toml CRATES mmcif-ffi LOCKED)
 include_directories(crates/mmcif-ffi/include)
 
-# Embed the checked-in gzip'd dictionary artifacts into mmcif_dict_data.hpp so
-# the extension has no runtime data-file dependency. The header is generated
-# into ${MMCIF_GEN}, which is on the include path above.
-set(MMCIF_DICT_DIR ${CMAKE_CURRENT_SOURCE_DIR}/crates/mmcif/dict)
-add_custom_command(
-  OUTPUT ${MMCIF_GEN}/mmcif_dict_data.hpp
-  COMMAND
-    ${CMAKE_COMMAND} -E env python3
-    ${CMAKE_CURRENT_SOURCE_DIR}/scripts/embed_artifact.py
-    ${MMCIF_GEN}/mmcif_dict_data.hpp
-    ${MMCIF_DICT_DIR}/mmcif_type_index.tsv.gz
-    MMCIFF_TYPE_INDEX_GZ
-    ${MMCIF_DICT_DIR}/mmcif_relationships.tsv.gz
-    MMCIFF_RELATIONSHIPS_GZ
-    ${MMCIF_DICT_DIR}/mmcif_documentation.tsv.gz
-    MMCIFF_DOCUMENTATION_GZ
-    ${MMCIF_DICT_DIR}/mmcif_categories.tsv.gz
-    MMCIFF_CATEGORIES_GZ
-  DEPENDS
-    ${CMAKE_CURRENT_SOURCE_DIR}/scripts/embed_artifact.py
-    ${MMCIF_DICT_DIR}/mmcif_type_index.tsv.gz
-    ${MMCIF_DICT_DIR}/mmcif_relationships.tsv.gz
-    ${MMCIF_DICT_DIR}/mmcif_documentation.tsv.gz
-    ${MMCIF_DICT_DIR}/mmcif_categories.tsv.gz
-  COMMENT "embedding mmcif dictionary artifacts"
-  VERBATIM)
-
-# Make the extension targets build the generated dict-data header.
-add_custom_target(mmcif_dict_data DEPENDS ${MMCIF_GEN}/mmcif_dict_data.hpp)
-
 set(EXTENSION_SOURCES
     src/mmcif_extension.cpp
     src/mmcif_index.cpp
@@ -71,6 +38,8 @@ set(EXTENSION_SOURCES
     src/mmcif_category_metadata.cpp
     src/mmcif_patch.cpp
     src/mmcif_file.cpp
+    src/mmcif_file_cache.cpp
+    src/mmcif_reader.cpp
     src/mmcif_table_functions.cpp
     src/mmcif_catalog.cpp)
 
@@ -79,9 +48,6 @@ build_loadable_extension(${TARGET_NAME} " " ${EXTENSION_SOURCES})
 
 target_link_libraries(${EXTENSION_NAME} mmcif_ffi-static)
 target_link_libraries(${LOADABLE_EXTENSION_NAME} mmcif_ffi-static)
-
-add_dependencies(${EXTENSION_NAME} mmcif_dict_data)
-add_dependencies(${LOADABLE_EXTENSION_NAME} mmcif_dict_data)
 
 # C++ catch unit tests (test/cpp/*.cpp) using the vendored DuckDB catch header.
 # EXCLUDE_FROM_ALL so normal `make release`/`debug` builds are untouched; build

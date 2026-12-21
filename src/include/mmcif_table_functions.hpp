@@ -1,6 +1,6 @@
 // Per-category scan + metadata table functions module.
 //
-// MmcifBindData carries dictionary types and shared read indexes or a write
+// MmcifBindData carries dictionary types and shared readers or a write
 // store. Global scans bind paths/globs/lists; attached-table scans pre-fill
 // bind_data in GetScanFunction, so their bind callback is never called.
 
@@ -16,7 +16,7 @@
 #include <string>
 #include <vector>
 
-#include "mmcif_index.hpp"
+#include "mmcif_reader.hpp"
 #include "mmcif_write_store.hpp"
 
 namespace duckdb {
@@ -25,13 +25,15 @@ class ExtensionLoader;
 
 struct MmcifScanFile {
 	string path;
-	shared_ptr<MmcifIndex> index;
-	MmcifCategory *category = nullptr;
+	shared_ptr<MmcifReader> reader;
+	idx_t category = 0;
 	vector<idx_t> local_to_union;
 };
 
 struct MmcifBindData : public FunctionData {
-	// Multi-file/global read path: file-local columns map to the union schema.
+	// Read-only path: the files to scan; an attached table has one. File-local
+	// columns map to the union schema. Rows are streamed in MmcifScan; nothing is
+	// materialized at bind, so LIMIT 10 never copies 2.44M rows.
 	vector<MmcifScanFile> files;
 	// Dictionary mode binds only paths and a fixed schema, never file contents.
 	bool dictionary_schema = false;
@@ -42,11 +44,6 @@ struct MmcifBindData : public FunctionData {
 	idx_t filename_column = DConstants::INVALID_INDEX;
 	std::vector<string> column_names;
 	std::vector<LogicalType> column_types;
-	// Read-only path: a shared lazy index + category. Rows
-	// are streamed from the byte cursor in MmcifScan; nothing is materialized at
-	// bind, so LIMIT 10 never copies 2.44M rows.
-	shared_ptr<MmcifIndex> index;
-	MmcifCategory *category = nullptr;
 	// Write-mode path: the catalog's store and the scanned category. The store
 	// is shared, not copied; the scan reads the rows present when it starts.
 	shared_ptr<MmcifWriteStore> store;
@@ -66,12 +63,9 @@ struct MmcifBindData : public FunctionData {
 // the attached-table scan.
 TableFunction MmcifScanFunction();
 
-// Read-only bind: point result at the index category and set its column
-// names and dictionary types. Throws if the category is absent.
-void MmcifBindIndex(MmcifBindData &result, shared_ptr<MmcifIndex> index, const string &table_name);
-
-// Union matching categories, retaining indexes and concrete source paths.
-void MmcifBindFiles(MmcifBindData &result, const vector<string> &paths, const vector<shared_ptr<MmcifIndex>> &indexes,
+// Union matching categories, retaining readers and concrete source paths.
+// Throws if no file has the category.
+void MmcifBindFiles(MmcifBindData &result, const vector<string> &paths, const vector<shared_ptr<MmcifReader>> &readers,
                     const string &table_name);
 vector<string> MmcifExpandFiles(ClientContext &context, const Value &input);
 
