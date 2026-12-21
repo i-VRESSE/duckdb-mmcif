@@ -24,9 +24,19 @@ struct MmcifRustDeleter {
 	void operator()(MmcifFfiString *string) const {
 		mmcif_ffi_string_free(string);
 	}
+	void operator()(MmcifFfiError *error) const {
+		mmcif_ffi_error_free(error);
+	}
+	void operator()(MmcifFfiIndex *index) const {
+		mmcif_ffi_index_free(index);
+	}
 };
 
 template <class T>
 using MmcifRustPtr = std::unique_ptr<T, MmcifRustDeleter>;
+
+// Throws the DuckDB exception for an error from Rust, and frees it. Null is no
+// error.
+void MmcifCheck(MmcifFfiError *error);
 
 } // namespace duckdb

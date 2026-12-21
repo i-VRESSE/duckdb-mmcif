@@ -14,6 +14,7 @@
 #include "mmcif_file.hpp"
 #include "mmcif_index.hpp"
 #include "mmcif_patch.hpp"
+#include "mmcif_reader.hpp"
 #include "mmcif_rust.hpp"
 #include "mmcif_table_functions.hpp"
 #include "mmcif_write_store.hpp"
@@ -1042,4 +1043,64 @@ TEST_CASE("mmcif_ffi gives dictionary information", "[mmcif][ffi]") {
 	auto url = mmcif_ffi_dictionary_item_url(MmcifToBytes(category), MmcifToBytes(item));
 	REQUIRE(Contains(MmcifToString(mmcif_ffi_string_bytes(url)), "/Items/_atom_site.Cartn_x.html"));
 	mmcif_ffi_string_free(url);
+}
+
+// ---------------------------------------------------------------------------
+// MmcifReader (mmcif_reader.hpp)
+// ---------------------------------------------------------------------------
+
+TEST_CASE("MmcifReader describes a data block", "[mmcif][reader]") {
+	TempCif cif("reader.cif", "data_first\nloop_\n_q.a\n_q.b\n1 2\n3 4\n_s.x 5\ndata_Second\n_t.y 6\n");
+	auto reader = MmcifReader::Load(cif.Str(), nullptr);
+	REQUIRE(reader->GetDataBlockName() == "first");
+	REQUIRE(reader->GetDataBlockNames() == vector<string> {"first", "Second"});
+	REQUIRE(reader->CategoryCount() == 2);
+	REQUIRE(reader->GetCategoryName(1) == "s");
+	REQUIRE_FALSE(reader->FindCategory("missing").IsValid());
+	auto q = reader->FindCategory("Q").GetIndex();
+	REQUIRE(q == 0);
+	REQUIRE(reader->GetColumns(q) == vector<string> {"a", "b"});
+	REQUIRE_FALSE(reader->GetKnownRowCount(q).IsValid());
+	REQUIRE(reader->GetRowCount(q) == 2);
+	REQUIRE(reader->GetKnownRowCount(q).GetIndex() == 2);
+	REQUIRE(reader->GetKnownRowCount(1).GetIndex() == 1);
+
+	const string name = "SECOND";
+	auto second = MmcifReader::Load(cif.Str(), nullptr, &name);
+	REQUIRE(second != reader);
+	REQUIRE(second->GetDataBlockName() == "Second");
+	REQUIRE(second->FindCategory("t").IsValid());
+}
+
+TEST_CASE("MmcifReader throws DuckDB exceptions", "[mmcif][reader]") {
+	const string text = "data_a\n_q.x 1\ndata_A\n_q.x 2\n";
+	TempCif cif("reader_errors.cif", text);
+	string name = "missing";
+	REQUIRE_THROWS_AS(MmcifReader::Load(cif.Str(), nullptr, &name), InvalidInputException);
+	REQUIRE_THROWS_WITH(MmcifReader::Load(cif.Str(), nullptr, &name),
+	                    Catch::Contains("mmcif: data block 'missing' not present in file"));
+	name = "a";
+	REQUIRE_THROWS_WITH(MmcifReader::Load(cif.Str(), nullptr, &name),
+	                    Catch::Contains("mmcif: data block 'a' is ambiguous"));
+	TempCif gzip("reader_errors.cif.gz", "\x1f\x8b\x08 not gzip");
+	REQUIRE_THROWS_AS(MmcifReader::Load(gzip.Str(), nullptr), IOException);
+	REQUIRE_THROWS_AS(MmcifReader::Load("no_such_file.cif", nullptr), IOException);
+	// A '%' in a message is not a format.
+	name = "%s%d";
+	REQUIRE_THROWS_WITH(MmcifReader::Load(cif.Str(), nullptr, &name), Catch::Contains("'%s%d'"));
+}
+
+TEST_CASE("MmcifReader is cached until the file changes", "[mmcif][reader][cache]") {
+	TempCif cif("reader_cache.cif", "data_b\n_q.a 1\n");
+	auto first = MmcifReader::Load(cif.Str(), nullptr);
+	REQUIRE(MmcifReader::Load(cif.Str(), nullptr) == first);
+	{
+		std::ofstream ofs(cif.Str(), std::ios::binary | std::ios::trunc);
+		ofs << "data_c\n_q.a 1\n"; // the same size
+	}
+	auto second = MmcifReader::Load(cif.Str(), nullptr);
+	REQUIRE(second != first);
+	REQUIRE(second->GetDataBlockName() == "c");
+	MmcifReader::InvalidateCache(cif.Str());
+	REQUIRE(MmcifReader::Load(cif.Str(), nullptr) != second);
 }

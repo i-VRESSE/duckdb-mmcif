@@ -6,120 +6,27 @@
 #include <string>
 
 #include "mmcif_file.hpp"
-
-#ifdef _WIN32
-#include "duckdb/common/windows.hpp"
-#include "duckdb/common/windows_util.hpp"
-#else
-#include <sys/stat.h>
-#endif
+#include "mmcif_file_cache.hpp"
 
 namespace duckdb {
 
-// ---------------------------------------------------------------------------
-// Process-level cache: keyed by path and block selection, re-attaching the same
-// file in one DuckDB session reuses the decompressed content and the pass-1
-// index. Local files are invalidated when their stamp (see MmcifFileStamp)
-// changes; remote paths are cached by path only (may be stale).
-// ---------------------------------------------------------------------------
-
-struct MmcifCacheEntry {
-	weak_ptr<MmcifIndex> index;
-	string stamp; // MmcifFileStamp at load time; "" for remote paths
-};
-static mutex g_cache_lock;
-static unordered_map<string, unordered_map<string, MmcifCacheEntry>> g_cache;
-
-// Stamp of a local file: identity (device/inode or volume/file index), size,
-// and sub-second modification and change times. The change time also moves
-// when mtime is restored, so a same-size rewrite within the mtime granularity
-// (or an atomic rename over the path) still changes the stamp.
-// Returns "" when the file cannot be stat'd.
-static string MmcifFileStamp(const string &path) {
-#ifdef _WIN32
-	auto wpath = WindowsUtil::UTF8ToUnicode(path.c_str());
-	HANDLE handle =
-	    CreateFileW(wpath.c_str(), FILE_READ_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
-	                nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
-	if (handle == INVALID_HANDLE_VALUE) {
-		return "";
-	}
-	BY_HANDLE_FILE_INFORMATION info;
-	FILE_BASIC_INFO basic;
-	bool ok = GetFileInformationByHandle(handle, &info) &&
-	          GetFileInformationByHandleEx(handle, FileBasicInfo, &basic, sizeof(basic));
-	CloseHandle(handle);
-	if (!ok) {
-		return "";
-	}
-	return StringUtil::Format("win|%llu|%llu|%llu|%lld|%lld", (unsigned long long)info.dwVolumeSerialNumber,
-	                          ((unsigned long long)info.nFileIndexHigh << 32) | info.nFileIndexLow,
-	                          ((unsigned long long)info.nFileSizeHigh << 32) | info.nFileSizeLow,
-	                          (long long)basic.LastWriteTime.QuadPart, (long long)basic.ChangeTime.QuadPart);
-#else
-	struct stat st;
-	if (stat(path.c_str(), &st) != 0) {
-		return "";
-	}
-#ifdef __APPLE__
-	auto mtime_ns = (long long)st.st_mtimespec.tv_nsec;
-	auto ctime_ns = (long long)st.st_ctimespec.tv_nsec;
-#else
-	auto mtime_ns = (long long)st.st_mtim.tv_nsec;
-	auto ctime_ns = (long long)st.st_ctim.tv_nsec;
-#endif
-	return StringUtil::Format("posix|%llu|%llu|%lld|%lld.%lld|%lld.%lld", (unsigned long long)st.st_dev,
-	                          (unsigned long long)st.st_ino, (long long)st.st_size, (long long)st.st_mtime, mtime_ns,
-	                          (long long)st.st_ctime, ctime_ns);
-#endif
-}
-
-// Local-file staleness check: stamp differs from the one recorded when the
-// cached copy was loaded. Remote paths cannot be cheaply stat'd and are cached
-// by path only (may be stale).
-static bool MmcifFileChanged(const string &path, const string &loaded_stamp) {
-	if (MmcifFile::IsRemotePath(path)) {
-		return false;
-	}
-	auto now = MmcifFileStamp(path);
-	return now.empty() || now != loaded_stamp; // missing file -> changed
-}
+static MmcifFileCache<MmcifIndex> g_index_cache;
 
 shared_ptr<MmcifIndex> MmcifIndex::Load(const string &path, optional_ptr<ClientContext> context,
                                         optional_ptr<const string> data_block) {
-	const string key = data_block ? "1" + StringUtil::Lower(*data_block) : "0";
-	{
-		lock_guard<mutex> l(g_cache_lock);
-		auto it = g_cache.find(path);
-		if (it != g_cache.end()) {
-			auto block_it = it->second.find(key);
-			if (block_it != it->second.end()) {
-				auto cached = block_it->second.index.lock();
-				if (cached && !MmcifFileChanged(path, block_it->second.stamp)) {
-					return cached;
-				}
-			}
+	return g_index_cache.Load(path, data_block, [&]() {
+		string text = MmcifFile::Read(path, context);
+		if (GZipFileSystem::CheckIsZip(text.data(), text.size())) {
+			text = GZipFileSystem::UncompressGZIPString(text);
 		}
-	}
-
-	// Stamp before reading: a write racing the read then leaves a stamp that no
-	// longer matches, so the next Load re-reads instead of trusting this copy.
-	string stamp = MmcifFile::IsRemotePath(path) ? string() : MmcifFileStamp(path);
-	string text = MmcifFile::Read(path, context);
-	if (GZipFileSystem::CheckIsZip(text.data(), text.size())) {
-		text = GZipFileSystem::UncompressGZIPString(text);
-	}
-	auto index = shared_ptr<MmcifIndex>(new MmcifIndex(std::move(text)));
-	index->Build(data_block);
-
-	lock_guard<mutex> l(g_cache_lock);
-	g_cache[path][key] = MmcifCacheEntry {weak_ptr<MmcifIndex>(index), std::move(stamp)};
-	return index;
+		auto index = shared_ptr<MmcifIndex>(new MmcifIndex(std::move(text)));
+		index->Build(data_block);
+		return index;
+	});
 }
 
 void MmcifIndex::InvalidateCache(const string &path) {
-	lock_guard<mutex> l(g_cache_lock);
-	g_cache.erase(path);
+	g_index_cache.Invalidate(path);
 }
 
 // ---------------------------------------------------------------------------

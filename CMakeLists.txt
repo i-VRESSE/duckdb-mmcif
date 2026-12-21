@@ -38,6 +38,8 @@ set(EXTENSION_SOURCES
     src/mmcif_category_metadata.cpp
     src/mmcif_patch.cpp
     src/mmcif_file.cpp
+    src/mmcif_file_cache.cpp
+    src/mmcif_reader.cpp
     src/mmcif_table_functions.cpp
     src/mmcif_catalog.cpp)
 
