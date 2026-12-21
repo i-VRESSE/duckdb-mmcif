@@ -4,18 +4,23 @@
 //! The rules for the caller:
 //!
 //! - A pointer from an `open` or `new` function, and each error, must be freed one time
-//!   with its `free` function.
-//! - The bytes that a function returns belong to the index or the error. They
-//!   are valid until that is freed.
+//!   with its `free` function. The same is true for each `MmcifFfiString`.
+//! - The bytes that a function returns belong to the index, the error or the
+//!   string. They are valid until that is freed. The names in the dictionary
+//!   are always valid.
 //! - An index does not change, so more than one thread can use it. A scan does
 //!   change, so each thread needs its own.
 //! - Categories, columns and blocks are numbers that start at 0. If there is no
 //!   such number, a name is empty and a count is 0.
 
+mod dictionary;
+
 use std::mem::MaybeUninit;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
 use mmcif::{Category, Cursor, Error, Index};
+
+pub use dictionary::*;
 
 /// Bytes that are not necessarily UTF-8, and that have no zero at the end.
 #[repr(C)]
@@ -363,7 +368,7 @@ mod tests {
 
     const TEXT: &str = "data_a\nloop_\n_p.x\n_p.y\n1 2\n3 4\n_s.z 5\ndata_B\n_t.u 6\n";
 
-    fn text<'a>(bytes: MmcifFfiBytes) -> &'a str {
+    pub(crate) fn text<'a>(bytes: MmcifFfiBytes) -> &'a str {
         std::str::from_utf8(unsafe { bytes.as_slice() }).unwrap()
     }
 

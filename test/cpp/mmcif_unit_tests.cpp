@@ -1032,3 +1032,26 @@ TEST_CASE("mmcif_ffi opens an index and returns errors", "[mmcif][ffi]") {
 	REQUIRE(text(mmcif_ffi_error_message(error)) == "data block 'missing' not present in file");
 	mmcif_ffi_error_free(error);
 }
+
+TEST_CASE("mmcif_ffi gives dictionary information", "[mmcif][ffi]") {
+	auto bytes = [](const std::string &text) {
+		return MmcifFfiBytes {reinterpret_cast<const uint8_t *>(text.data()), text.size()};
+	};
+	auto text = [](MmcifFfiBytes value) {
+		return std::string(reinterpret_cast<const char *>(value.data), value.len);
+	};
+	const std::string category = "atom_site";
+	const std::string item = "Cartn_x";
+
+	REQUIRE(mmcif_ffi_dictionary_item_type(bytes(category), bytes(item)) == MmcifFfiItemType_Float);
+	auto info = mmcif_ffi_dictionary_category_info(bytes(category));
+	REQUIRE_FALSE(text(info.description).empty());
+	REQUIRE(info.group_count > 0);
+	REQUIRE(info.is_single_row == MmcifFfiAnswer_No);
+	auto link = mmcif_ffi_dictionary_relationship(0);
+	REQUIRE_FALSE(text(link.parent_category).empty());
+	REQUIRE_FALSE(text(link.child_item).empty());
+	auto url = mmcif_ffi_dictionary_item_url(bytes(category), bytes(item));
+	REQUIRE(Contains(text(mmcif_ffi_string_bytes(url)), "/Items/_atom_site.Cartn_x.html"));
+	mmcif_ffi_string_free(url);
+}

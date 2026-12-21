@@ -21,6 +21,26 @@ typedef enum MmcifFfiErrorKind {
   MmcifFfiErrorKind_Internal,
 } MmcifFfiErrorKind;
 
+// The type of the values of an item.
+typedef enum MmcifFfiItemType {
+  // Text. Also the type of unknown items.
+  MmcifFfiItemType_Text,
+  // Whole numbers.
+  MmcifFfiItemType_Integer,
+  // Numbers with a decimal point.
+  MmcifFfiItemType_Float,
+} MmcifFfiItemType;
+
+// An answer that the dictionary does not always have.
+typedef enum MmcifFfiAnswer {
+  // The dictionary does not say it.
+  MmcifFfiAnswer_Unknown,
+  // No.
+  MmcifFfiAnswer_No,
+  // Yes.
+  MmcifFfiAnswer_Yes,
+} MmcifFfiAnswer;
+
 // Why a function failed.
 typedef struct MmcifFfiError MmcifFfiError;
 
@@ -30,6 +50,9 @@ typedef struct MmcifFfiIndex MmcifFfiIndex;
 // A place in the rows of one category.
 typedef struct MmcifFfiScan MmcifFfiScan;
 
+// Text that the caller must free with `mmcif_ffi_string_free`.
+typedef struct MmcifFfiString MmcifFfiString;
+
 // Bytes that are not necessarily UTF-8, and that have no zero at the end.
 typedef struct MmcifFfiBytes {
   // Can be null if `len` is 0.
@@ -37,6 +60,32 @@ typedef struct MmcifFfiBytes {
   // The number of bytes.
   size_t len;
 } MmcifFfiBytes;
+
+// What the dictionary says about a category.
+typedef struct MmcifFfiCategoryInfo {
+  // What the category is for. Its `data` is null if the dictionary has no
+  // description.
+  struct MmcifFfiBytes description;
+  // The number of category groups that it is in.
+  size_t group_count;
+  // Whether each data block must have the category.
+  enum MmcifFfiAnswer is_mandatory;
+  // Whether the category can have only one row in a data block.
+  enum MmcifFfiAnswer is_single_row;
+} MmcifFfiCategoryInfo;
+
+// A link between two items: the values of the child item refer to values of the
+// parent item.
+typedef struct MmcifFfiRelationship {
+  // The category of the parent item.
+  struct MmcifFfiBytes parent_category;
+  // The parent item, without its category.
+  struct MmcifFfiBytes parent_item;
+  // The category of the child item.
+  struct MmcifFfiBytes child_category;
+  // The child item, without its category.
+  struct MmcifFfiBytes child_item;
+} MmcifFfiRelationship;
 
 #ifdef __cplusplus
 extern "C" {
@@ -139,6 +188,70 @@ struct MmcifFfiError *mmcif_ffi_scan_next(const struct MmcifFfiIndex *index,
                                           struct MmcifFfiBytes *cells,
                                           size_t max_rows,
                                           size_t *rows);
+
+// The bytes of a string, as UTF-8.
+struct MmcifFfiBytes mmcif_ffi_string_bytes(const struct MmcifFfiString *string);
+
+// Frees a string. Null is allowed.
+void mmcif_ffi_string_free(struct MmcifFfiString *string);
+
+// The type of an item. Upper and lower case are the same in all names here.
+//
+// # Safety
+//
+// `category` and `item` must point to valid bytes.
+enum MmcifFfiItemType mmcif_ffi_dictionary_item_type(struct MmcifFfiBytes category,
+                                                     struct MmcifFfiBytes item);
+
+// The number of items that a category has. 0 if the category is unknown.
+//
+// # Safety
+//
+// `category` must point to valid bytes.
+size_t mmcif_ffi_dictionary_item_count(struct MmcifFfiBytes category);
+
+// The name of an item of a category, in the order of the dictionary.
+//
+// # Safety
+//
+// `category` must point to valid bytes.
+struct MmcifFfiBytes mmcif_ffi_dictionary_item_name(struct MmcifFfiBytes category, size_t item);
+
+// What the dictionary says about a category. All is unknown if the category is.
+//
+// # Safety
+//
+// `category` must point to valid bytes.
+struct MmcifFfiCategoryInfo mmcif_ffi_dictionary_category_info(struct MmcifFfiBytes category);
+
+// The name of a group that a category is in.
+//
+// # Safety
+//
+// `category` must point to valid bytes.
+struct MmcifFfiBytes mmcif_ffi_dictionary_category_group(struct MmcifFfiBytes category,
+                                                         size_t group);
+
+// The web page of a category. The caller must free it.
+//
+// # Safety
+//
+// `category` must point to valid bytes.
+struct MmcifFfiString *mmcif_ffi_dictionary_category_url(struct MmcifFfiBytes category);
+
+// The web page of an item. The caller must free it.
+//
+// # Safety
+//
+// `category` and `item` must point to valid bytes.
+struct MmcifFfiString *mmcif_ffi_dictionary_item_url(struct MmcifFfiBytes category,
+                                                     struct MmcifFfiBytes item);
+
+// The number of links between items.
+size_t mmcif_ffi_dictionary_relationship_count(void);
+
+// A link between two items. Its names are empty if there is no such link.
+struct MmcifFfiRelationship mmcif_ffi_dictionary_relationship(size_t relationship);
 
 #ifdef __cplusplus
 }  // extern "C"
