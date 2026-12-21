@@ -233,13 +233,16 @@ impl TableMut<'_> {
             delete[row] = true;
         }
         let mut delete = delete.into_iter();
-        let is_deleted = |_: &mut Row| delete.next() == Some(true);
-        for row in self.data.rows.extract_if(.., is_deleted) {
-            if let Row::Source { range, .. } = row {
-                self.data.deleted.push(range);
+        let TableData { rows, deleted, .. } = &mut *self.data;
+        let before = rows.len();
+        rows.retain(|row| {
+            let keep = delete.next() == Some(false);
+            if let (false, Row::Source { range, .. }) = (keep, row) {
+                deleted.push(range.clone());
             }
-            self.data.changed = true;
-        }
+            keep
+        });
+        self.data.changed |= self.data.rows.len() < before;
     }
 
     fn check(&self, column: usize, value: &[u8]) -> Result<(), Error> {
@@ -273,7 +276,7 @@ mod tests {
             .map(|row| {
                 let values = table.row(row).into_iter();
                 values
-                    .map(|value| value.map(|v| str::from_utf8(v).unwrap()))
+                    .map(|value| value.map(|v| std::str::from_utf8(v).unwrap()))
                     .collect()
             })
             .collect()

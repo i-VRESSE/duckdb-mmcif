@@ -180,13 +180,13 @@ mod tests {
 
     fn raw(text: &str) -> Vec<&str> {
         Tokenizer::new(text.as_bytes())
-            .map(|token| str::from_utf8(token.raw()).unwrap())
+            .map(|token| std::str::from_utf8(token.raw()).unwrap())
             .collect()
     }
 
     fn values(text: &str) -> Vec<&str> {
         Tokenizer::new(text.as_bytes())
-            .map(|token| str::from_utf8(token.value()).unwrap())
+            .map(|token| std::str::from_utf8(token.value()).unwrap())
             .collect()
     }
 

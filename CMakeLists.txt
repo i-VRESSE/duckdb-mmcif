@@ -18,7 +18,20 @@ set(MMCIF_GEN "${CMAKE_CURRENT_BINARY_DIR}/mmcif-gen")
 file(MAKE_DIRECTORY ${MMCIF_GEN})
 include_directories(${MMCIF_GEN})
 
-# No external deps: read/write use the no-deps MmcifIndex/MmcifWriteStore core.
+# The CIF code in Rust (crates/), built with cargo. Corrosion finds the Rust
+# target for the platform, except for WASM.
+if(EMSCRIPTEN)
+  set(Rust_CARGO_TARGET wasm32-unknown-emscripten)
+endif()
+include(FetchContent)
+FetchContent_Declare(
+  Corrosion
+  GIT_REPOSITORY https://github.com/corrosion-rs/corrosion.git
+  GIT_TAG 1499b14e4906a2890f5cee1547c8848db261753d # v0.6.1
+)
+FetchContent_MakeAvailable(Corrosion)
+corrosion_import_crate(MANIFEST_PATH Cargo.toml CRATES mmcif-ffi LOCKED)
+include_directories(crates/mmcif-ffi/include)
 
 # Embed the checked-in gzip'd dictionary artifacts into mmcif_dict_data.hpp so
 # the extension has no runtime data-file dependency. The header is generated
@@ -62,6 +75,9 @@ set(EXTENSION_SOURCES
 
 build_static_extension(${TARGET_NAME} ${EXTENSION_SOURCES})
 build_loadable_extension(${TARGET_NAME} " " ${EXTENSION_SOURCES})
+
+target_link_libraries(${EXTENSION_NAME} mmcif_ffi-static)
+target_link_libraries(${LOADABLE_EXTENSION_NAME} mmcif_ffi-static)
 
 add_dependencies(${EXTENSION_NAME} mmcif_dict_data)
 add_dependencies(${LOADABLE_EXTENSION_NAME} mmcif_dict_data)

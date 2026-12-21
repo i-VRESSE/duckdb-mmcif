@@ -2,7 +2,7 @@
 name = "mmcif"
 version = "0.1.0-rc1"
 edition = "2024"
-rust-version = "1.91"
+rust-version = "1.86"
 description = "placeholder"
 license = "Apache-2.0"
 repository = "https://github.com/i-VRESSE/duckdb-mmcif"

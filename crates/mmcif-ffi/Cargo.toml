@@ -1,0 +1,20 @@
+[package]
+name = "mmcif-ffi"
+version = "0.0.0"
+edition = "2024"
+rust-version = "1.86"
+description = "C interface of the mmcif crate, for the DuckDB extension"
+license = "Apache-2.0"
+publish = false
+
+[lib]
+name = "mmcif_ffi"
+crate-type = ["staticlib"]
+test = false
+doctest = false
+
+[dependencies]
+mmcif = { path = "../mmcif" }
+
+[lints.rust]
+missing_docs = "warn"

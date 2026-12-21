@@ -467,10 +467,10 @@ impl<'a> Builder<'a> {
 
     /// Ends a loop at `end`, the first line that is not part of it.
     fn end_loop(&mut self, end: usize) {
-        if self.state != State::Top
-            && let Some(entry) = &mut self.current
-        {
-            entry.data.end = end;
+        if self.state != State::Top {
+            if let Some(entry) = &mut self.current {
+                entry.data.end = end;
+            }
         }
         self.state = State::Top;
     }
@@ -531,12 +531,14 @@ mod tests {
     }
 
     fn names<'a>(names: impl Iterator<Item = &'a [u8]>) -> Vec<&'a str> {
-        names.map(|name| str::from_utf8(name).unwrap()).collect()
+        names
+            .map(|name| std::str::from_utf8(name).unwrap())
+            .collect()
     }
 
     /// The rows of a category. `None` is a null or a value that is not there.
     fn rows<'a>(index: &'a Index, category: &str) -> Vec<Vec<Option<&'a str>>> {
-        let value = |token: Token<'a>| str::from_utf8(token.value()).unwrap();
+        let value = |token: Token<'a>| std::str::from_utf8(token.value()).unwrap();
         let category = index.category(category).unwrap();
         category
             .rows()
