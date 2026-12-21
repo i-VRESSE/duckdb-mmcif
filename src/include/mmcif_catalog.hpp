@@ -100,7 +100,8 @@ public:
 	void DropEntry(ClientContext &context, DropInfo &info) override;
 	optional_ptr<CatalogEntry> LookupEntry(CatalogTransaction transaction, const EntryLookupInfo &lookup_info) override;
 
-	MmcifTableEntry &GetTableEntry(CatalogTransaction transaction, const string &entry_name);
+	// Null if the file does not have the category.
+	optional_ptr<CatalogEntry> GetTableEntry(CatalogTransaction transaction, const string &entry_name);
 };
 
 // ---------------------------------------------------------------------------

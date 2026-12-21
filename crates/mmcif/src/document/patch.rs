@@ -288,10 +288,10 @@ impl Patch<'_> {
             Row::New(_) => None,
         });
         let deleted = table.data.deleted.iter().map(|row| row.end);
-        let end = deleted.chain(last_row).max().unwrap_or_else(|| {
-            let Range { start, end } = table.source.data();
-            if end != 0 { end } else { start }
-        });
+        let end = deleted
+            .chain(last_row)
+            .max()
+            .unwrap_or_else(|| table.source.data().end);
         // Go to the end of the line, unless this is the start of one.
         match self.text[end - 1] {
             b'\n' => end,

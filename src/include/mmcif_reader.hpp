@@ -36,6 +36,7 @@ public:
 	vector<string> GetCategoryNames() const;
 	// The first category with this name (case-insensitive). Invalid if absent.
 	optional_idx FindCategory(const string &name) const;
+	idx_t ColumnCount(idx_t category) const;
 	// The item names, in first-seen order.
 	vector<string> GetColumns(idx_t category) const;
 
@@ -55,7 +56,7 @@ public:
 	// Reads only `columns`, which can be empty, for example to count.
 	MmcifReaderScan(shared_ptr<MmcifReader> reader, idx_t category, vector<size_t> columns);
 
-	// Reads the next rows, up to STANDARD_VECTOR_SIZE. Returns their number: 0
+	// Reads the next rows, at most STANDARD_VECTOR_SIZE. Returns their number: 0
 	// after the last row.
 	idx_t Next();
 	// The cells of the rows that Next read, for the column at this position in
@@ -66,6 +67,8 @@ public:
 private:
 	shared_ptr<MmcifReader> reader;
 	vector<size_t> columns;
+	// Rows for each read. Small if the category is known to be small.
+	idx_t max_rows;
 	vector<MmcifFfiBytes> cells;
 	MmcifRustPtr<MmcifFfiScan> scan;
 };

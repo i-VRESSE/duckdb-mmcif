@@ -31,7 +31,9 @@ struct MmcifScanFile {
 };
 
 struct MmcifBindData : public FunctionData {
-	// Multi-file/global read path: file-local columns map to the union schema.
+	// Read-only path: the files to scan; an attached table has one. File-local
+	// columns map to the union schema. Rows are streamed in MmcifScan; nothing is
+	// materialized at bind, so LIMIT 10 never copies 2.44M rows.
 	vector<MmcifScanFile> files;
 	// Dictionary mode binds only paths and a fixed schema, never file contents.
 	bool dictionary_schema = false;
@@ -42,11 +44,6 @@ struct MmcifBindData : public FunctionData {
 	idx_t filename_column = DConstants::INVALID_INDEX;
 	std::vector<string> column_names;
 	std::vector<LogicalType> column_types;
-	// Read-only path: a shared reader + category. Rows are streamed in
-	// MmcifScan; nothing is materialized at bind, so LIMIT 10 never copies
-	// 2.44M rows.
-	shared_ptr<MmcifReader> reader;
-	idx_t category = 0;
 	// Write-mode path: the catalog's store and the scanned category. The store
 	// is shared, not copied; the scan reads the rows present when it starts.
 	shared_ptr<MmcifWriteStore> store;
@@ -66,11 +63,8 @@ struct MmcifBindData : public FunctionData {
 // the attached-table scan.
 TableFunction MmcifScanFunction();
 
-// Read-only bind: point result at the reader's category and set its column
-// names and dictionary types. Throws if the category is absent.
-void MmcifBindReader(MmcifBindData &result, shared_ptr<MmcifReader> reader, const string &table_name);
-
 // Union matching categories, retaining readers and concrete source paths.
+// Throws if no file has the category.
 void MmcifBindFiles(MmcifBindData &result, const vector<string> &paths, const vector<shared_ptr<MmcifReader>> &readers,
                     const string &table_name);
 vector<string> MmcifExpandFiles(ClientContext &context, const Value &input);

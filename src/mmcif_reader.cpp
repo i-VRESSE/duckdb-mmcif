@@ -1,6 +1,7 @@
 #include "mmcif_reader.hpp"
 
 #include "duckdb/common/exception.hpp"
+#include "duckdb/common/helper.hpp"
 #include "duckdb/common/vector_size.hpp"
 
 #include "mmcif_file.hpp"
@@ -82,9 +83,13 @@ optional_idx MmcifReader::FindCategory(const string &name) const {
 	return found ? optional_idx(category) : optional_idx();
 }
 
+idx_t MmcifReader::ColumnCount(idx_t category) const {
+	return mmcif_ffi_column_count(index.get(), category);
+}
+
 vector<string> MmcifReader::GetColumns(idx_t category) const {
 	vector<string> columns;
-	auto count = mmcif_ffi_column_count(index.get(), category);
+	auto count = ColumnCount(category);
 	for (size_t column = 0; column < count; column++) {
 		columns.push_back(MmcifToString(mmcif_ffi_column_name(index.get(), category, column)));
 	}
@@ -103,20 +108,27 @@ optional_idx MmcifReader::GetKnownRowCount(idx_t category) const {
 	return known ? optional_idx(rows) : optional_idx();
 }
 
+static idx_t MmcifRowsPerRead(const MmcifReader &reader, idx_t category) {
+	auto known = reader.GetKnownRowCount(category);
+	// At least one, because Rust does not accept a null cell buffer.
+	return known.IsValid() ? MaxValue<idx_t>(1, MinValue<idx_t>(known.GetIndex(), STANDARD_VECTOR_SIZE))
+	                       : STANDARD_VECTOR_SIZE;
+}
+
 MmcifReaderScan::MmcifReaderScan(shared_ptr<MmcifReader> reader_p, idx_t category, vector<size_t> columns_p)
-    : reader(std::move(reader_p)), columns(std::move(columns_p)), cells(columns.size() * STANDARD_VECTOR_SIZE),
-      scan(mmcif_ffi_scan_new(reader->index.get(), category)) {
+    : reader(std::move(reader_p)), columns(std::move(columns_p)), max_rows(MmcifRowsPerRead(*reader, category)),
+      cells(columns.size() * max_rows), scan(mmcif_ffi_scan_new(reader->index.get(), category)) {
 }
 
 idx_t MmcifReaderScan::Next() {
 	size_t rows = 0;
 	MmcifCheck(mmcif_ffi_scan_next(reader->index.get(), scan.get(), columns.data(), columns.size(), cells.data(),
-	                               STANDARD_VECTOR_SIZE, &rows));
+	                               max_rows, &rows));
 	return rows;
 }
 
 const MmcifFfiBytes *MmcifReaderScan::GetCells(idx_t position) const {
-	return cells.data() + position * STANDARD_VECTOR_SIZE;
+	return cells.data() + position * max_rows;
 }
 
 } // namespace duckdb

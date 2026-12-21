@@ -207,10 +207,7 @@ pub unsafe extern "C" fn mmcif_ffi_category_find(
     category: &mut usize,
 ) -> bool {
     let name = unsafe { name.as_slice() };
-    let found = index
-        .0
-        .categories()
-        .position(|category| category.name().eq_ignore_ascii_case(name));
+    let found = index.0.category_position(name);
     if let Some(found) = found {
         *category = found;
     }
@@ -221,14 +218,6 @@ pub unsafe extern "C" fn mmcif_ffi_category_find(
 #[unsafe(no_mangle)]
 pub extern "C" fn mmcif_ffi_category_name(index: &MmcifFfiIndex, category: usize) -> MmcifFfiBytes {
     index.category(category).map(|found| found.name()).into()
-}
-
-/// Whether the file has the category as a `loop_`.
-#[unsafe(no_mangle)]
-pub extern "C" fn mmcif_ffi_category_is_loop(index: &MmcifFfiIndex, category: usize) -> bool {
-    index
-        .category(category)
-        .is_some_and(|found| found.is_loop())
 }
 
 /// The number of columns of a category.
@@ -392,8 +381,6 @@ mod tests {
         assert_eq!(text(mmcif_ffi_selected_block_name(&index)), "a");
         assert_eq!(mmcif_ffi_category_count(&index), 2);
         assert_eq!(text(mmcif_ffi_category_name(&index, 1)), "s");
-        assert!(mmcif_ffi_category_is_loop(&index, 0));
-        assert!(!mmcif_ffi_category_is_loop(&index, 1));
         assert_eq!(mmcif_ffi_column_count(&index, 0), 2);
         assert_eq!(text(mmcif_ffi_column_name(&index, 0, 1)), "y");
 
@@ -431,7 +418,6 @@ mod tests {
         assert_eq!(text(mmcif_ffi_category_name(&index, 0)), "");
         assert_eq!(text(mmcif_ffi_column_name(&index, 0, 0)), "");
         assert_eq!(mmcif_ffi_column_count(&index, 0), 0);
-        assert!(!mmcif_ffi_category_is_loop(&index, 0));
         let mut rows = 9;
         assert!(!mmcif_ffi_known_row_count(&index, 0, &mut rows));
         assert!(mmcif_ffi_row_count(&index, 0, &mut rows).is_none());

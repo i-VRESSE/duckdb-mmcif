@@ -136,11 +136,14 @@ impl Index {
 
     /// The first category with this name. Upper and lower case are the same.
     pub fn category(&self, name: impl AsRef<[u8]>) -> Option<Category<'_>> {
-        let position = self.category_position(name.as_ref())?;
+        let position = self.category_position(name)?;
         Some(self.category_at(position))
     }
 
-    pub(crate) fn category_position(&self, name: &[u8]) -> Option<usize> {
+    /// The position in [`Index::categories`] of the first category with this name.
+    /// Upper and lower case are the same.
+    pub fn category_position(&self, name: impl AsRef<[u8]>) -> Option<usize> {
+        let name = name.as_ref();
         self.categories
             .iter()
             .position(|entry| entry.name.eq_ignore_ascii_case(name))
@@ -318,8 +321,7 @@ impl<'a> Category<'a> {
             .collect()
     }
 
-    /// Where the values of a loop are. The end is 0 if the header of the loop has
-    /// a second category after this one.
+    /// Where the values of a loop are.
     pub(crate) fn data(&self) -> Range<usize> {
         self.entry.data.clone()
     }
@@ -486,8 +488,9 @@ impl<'a> Builder<'a> {
             let column = entry.column(item);
             entry.loop_columns.push(column);
             entry.loop_start = loop_start;
-            // Also correct for an empty loop, which has no first data line.
-            entry.data.start = next;
+            // Empty until the data starts. It stays empty if there is no data, or if
+            // the header has a second category.
+            entry.data = next..next;
             return next;
         }
 

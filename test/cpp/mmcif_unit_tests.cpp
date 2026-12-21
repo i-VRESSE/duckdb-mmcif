@@ -835,7 +835,7 @@ TEST_CASE("mmcif scan progress counts completed files without reading ahead", "[
 		expected = {0.0, 0.0, 200.0 / 3.0, 100.0};
 	}
 	SECTION("single-file attached reader") {
-		MmcifBindReader(bind, MmcifReader::Load(large.Str(), nullptr), "atom_site");
+		MmcifBindFiles(bind, {large.Str()}, {MmcifReader::Load(large.Str(), nullptr)}, "atom_site");
 		expected = {0.0, 0.0, 100.0};
 		counts = {STANDARD_VECTOR_SIZE, 1, 0};
 	}
@@ -893,7 +893,7 @@ TEST_CASE("mmcif cardinality prefers observed counts without counting uncached l
 	auto reader = MmcifReader::Load(loop.Str(), nullptr);
 	auto category = reader->FindCategory("cell").GetIndex();
 	MmcifBindData attached;
-	MmcifBindReader(attached, reader, "cell");
+	MmcifBindFiles(attached, {loop.Str()}, {reader}, "cell");
 	check(attached, 1);
 	REQUIRE_FALSE(reader->GetKnownRowCount(category).IsValid());
 	// A dictionary singleton may actually have two rows. Observed counts win.

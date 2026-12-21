@@ -250,7 +250,7 @@ TableFunction MmcifTableEntry::GetScanFunction(ClientContext &context, unique_pt
 		}
 	} else {
 		// Read-only: shared reader, streamed scan. No materialization.
-		MmcifBindReader(*result, catalog->GetReader(&context), table_name);
+		MmcifBindFiles(*result, {catalog->path}, {catalog->GetReader(&context)}, table_name);
 	}
 
 	bind_data = std::move(result);
@@ -330,7 +330,7 @@ static ColumnDefinition MmcifColumnDefinition(const string &table_name, const st
 	return result;
 }
 
-MmcifTableEntry &MmcifSchemaEntry::GetTableEntry(CatalogTransaction transaction, const string &entry_name) {
+optional_ptr<CatalogEntry> MmcifSchemaEntry::GetTableEntry(CatalogTransaction transaction, const string &entry_name) {
 	// Parallel duckdb_tables/duckdb_columns scans can populate this cache
 	// concurrently. Protect lookup and insertion so entries stay unique/alive.
 	lock_guard<mutex> guard(tables_lock);
@@ -341,12 +341,11 @@ MmcifTableEntry &MmcifSchemaEntry::GetTableEntry(CatalogTransaction transaction,
 	// table_entry that segfaults the DELETE/UPDATE binder.
 	auto existing = tables.find(entry_name);
 	if (existing != tables.end()) {
-		return *existing->second;
+		return existing->second.get();
 	}
 	auto columns = this->catalog->FindColumns(transaction.context, entry_name);
 	if (columns.empty()) {
-		throw BinderException("mmcif: category '%s' not present in file '%s'", entry_name.c_str(),
-		                      this->catalog->path.c_str());
+		return nullptr;
 	}
 	CreateTableInfo info(*this, Identifier(entry_name));
 	info.comment = Value(DictionaryIndex::GetCategoryUrl(entry_name));
@@ -356,7 +355,7 @@ MmcifTableEntry &MmcifSchemaEntry::GetTableEntry(CatalogTransaction transaction,
 	auto entry = make_uniq<MmcifTableEntry>(ParentCatalog(), *this, info, entry_name, this->catalog);
 	auto *result = entry.get();
 	tables[entry_name] = std::move(entry);
-	return *result;
+	return result;
 }
 
 void MmcifSchemaEntry::Scan(ClientContext &context, CatalogType type,
@@ -367,7 +366,7 @@ void MmcifSchemaEntry::Scan(ClientContext &context, CatalogType type,
 	auto categories = catalog->GetCategoryNames(context);
 	auto transaction = GetCatalogTransaction(context);
 	for (auto &category : categories) {
-		callback(GetTableEntry(transaction, category));
+		callback(*GetTableEntry(transaction, category));
 	}
 }
 void MmcifSchemaEntry::Scan(CatalogType type, const std::function<void(CatalogEntry &)> &callback) {
@@ -383,11 +382,7 @@ optional_ptr<CatalogEntry> MmcifSchemaEntry::LookupEntry(CatalogTransaction tran
 	if (lookup_info.GetCatalogType() != CatalogType::TABLE_ENTRY) {
 		return nullptr;
 	}
-	auto entry_name = lookup_info.GetEntryName();
-	if (catalog->FindColumns(transaction.context, entry_name).empty()) {
-		return nullptr;
-	}
-	return &GetTableEntry(transaction, entry_name);
+	return GetTableEntry(transaction, lookup_info.GetEntryName());
 }
 
 // ---------------------------------------------------------------------------

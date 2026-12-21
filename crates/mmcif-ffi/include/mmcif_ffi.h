@@ -141,9 +141,6 @@ bool mmcif_ffi_category_find(const struct MmcifFfiIndex *index,
 // The name of a category, without the `_` at the start.
 struct MmcifFfiBytes mmcif_ffi_category_name(const struct MmcifFfiIndex *index, size_t category);
 
-// Whether the file has the category as a `loop_`.
-bool mmcif_ffi_category_is_loop(const struct MmcifFfiIndex *index, size_t category);
-
 // The number of columns of a category.
 size_t mmcif_ffi_column_count(const struct MmcifFfiIndex *index, size_t category);
 

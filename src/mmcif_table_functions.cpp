@@ -75,26 +75,20 @@ struct MmcifLocalState : public LocalTableFunctionState {
 	    : global(global_p), bind(global_p.bind), column_ids(global_p.column_ids), position(0) {
 		// Dictionary readers open their first file only when execution asks for
 		// a chunk, never during local-state initialization.
-		if (!bind.dictionary_schema) {
-			if (!bind.files.empty()) {
-				StartFile(0);
-			} else if (bind.reader) {
-				StartCategory(bind.reader, bind.category, nullptr);
-			}
+		if (!bind.files.empty()) {
+			StartFile(0);
 		}
 		if (bind.write_category) {
 			write_end = global.write_end;
 		}
 	}
-	void StartCategory(shared_ptr<MmcifReader> reader, idx_t category, const vector<idx_t> *mapping) {
+	void StartCategory(shared_ptr<MmcifReader> reader, idx_t category, const vector<idx_t> &mapping) {
 		position = 0;
 		out_to_scan.assign(column_ids.size(), DConstants::INVALID_INDEX);
 		vector<size_t> columns;
-		auto column_count = mapping ? mapping->size() : bind.column_names.size();
-		for (idx_t local = 0; local < column_count; local++) {
-			auto union_id = mapping ? (*mapping)[local] : local;
+		for (idx_t local = 0; local < mapping.size(); local++) {
 			for (idx_t c = 0; c < column_ids.size(); c++) {
-				if (column_ids[c] == union_id) {
+				if (column_ids[c] == mapping[local]) {
 					out_to_scan[c] = columns.size();
 					columns.push_back(local);
 				}
@@ -106,7 +100,7 @@ struct MmcifLocalState : public LocalTableFunctionState {
 	void StartFile(idx_t file_idx) {
 		file_position = file_idx;
 		auto &file = bind.files[file_idx];
-		StartCategory(file.reader, file.category, &file.local_to_union);
+		StartCategory(file.reader, file.category, file.local_to_union);
 	}
 
 	bool NextDictionaryFile(ClientContext &context) {
@@ -145,7 +139,7 @@ struct MmcifLocalState : public LocalTableFunctionState {
 				}
 				mapping.push_back(found->second);
 			}
-			StartCategory(std::move(reader), category.GetIndex(), &mapping);
+			StartCategory(std::move(reader), category.GetIndex(), mapping);
 			return true;
 		}
 	}
@@ -165,21 +159,6 @@ struct MmcifLocalState : public LocalTableFunctionState {
 	// INSERT ... SELECT from the same table) and are not scanned.
 	idx_t write_end = 0;
 };
-
-void MmcifBindReader(MmcifBindData &result, shared_ptr<MmcifReader> reader, const string &table_name) {
-	auto category = reader->FindCategory(table_name);
-	if (!category.IsValid()) {
-		throw BinderException("mmcif: category '%s' not present in block '%s'", table_name.c_str(),
-		                      reader->GetDataBlockName().c_str());
-	}
-	result.category = category.GetIndex();
-	auto columns = reader->GetColumns(result.category);
-	result.column_names.assign(columns.begin(), columns.end());
-	for (auto &col : result.column_names) {
-		result.column_types.push_back(DictionaryIndex::LookupType(table_name, col));
-	}
-	result.reader = std::move(reader);
-}
 
 vector<string> MmcifExpandFiles(ClientContext &context, const Value &input) {
 	auto reader = MultiFileReader::CreateDefault("mmcif");
@@ -218,8 +197,8 @@ void MmcifBindFiles(MmcifBindData &result, const vector<string> &paths, const ve
 	}
 	if (result.files.empty()) {
 		if (readers.size() == 1) {
-			// Preserve the single-file error, including the selected block name.
-			MmcifBindReader(result, readers[0], table_name);
+			throw BinderException("mmcif: category '%s' not present in block '%s'", table_name,
+			                      readers[0]->GetDataBlockName());
 		}
 		throw BinderException("mmcif: category '%s' not present in any matched file", table_name);
 	}
@@ -326,13 +305,9 @@ static idx_t MmcifScanReader(DataChunk &output, MmcifLocalState &lstate, vector<
 	for (idx_t c = 0; c < output.ColumnCount(); c++) {
 		auto col_id = lstate.column_ids[c];
 		if (col_id == COLUMN_IDENTIFIER_ROW_ID) {
-			for (idx_t row = 0; row < count; row++) {
-				output.data[c].SetValue(row, Value::Numeric(LogicalType::BIGINT, lstate.position + row));
-			}
+			output.data[c].Sequence(NumericCast<int64_t>(lstate.position), 1, count);
 		} else if (col_id == COLUMN_IDENTIFIER_EMPTY) {
-			for (idx_t row = 0; row < count; row++) {
-				output.data[c].SetValue(row, Value(true));
-			}
+			output.data[c].Reference(Value(true), count_t(count));
 		} else if (lstate.out_to_scan[c] != DConstants::INVALID_INDEX) {
 			auto cells = lstate.scan->GetCells(lstate.out_to_scan[c]);
 			// A VARCHAR cell of a dictionary scan is copied, because its reader does
@@ -478,16 +453,11 @@ static unique_ptr<NodeStatistics> MmcifScanCardinality(ClientContext &context, c
 	} else if (bind.dictionary_schema) {
 		auto estimate = MmcifDictionaryRowEstimate(bind.table_name);
 		rows = bind.paths.size() * (estimate.IsValid() ? estimate.GetIndex() : idx_t(1));
-	} else if (!bind.files.empty()) {
+	} else {
 		for (auto &file : bind.files) {
 			auto estimate = MmcifCategoryRowEstimate(*file.reader, file.category);
 			rows += estimate.IsValid() ? estimate.GetIndex() : idx_t(1);
 		}
-	} else if (bind.reader) {
-		auto estimate = MmcifCategoryRowEstimate(*bind.reader, bind.category);
-		rows = estimate.IsValid() ? estimate.GetIndex() : idx_t(1);
-	} else {
-		rows = 1;
 	}
 	return make_uniq<NodeStatistics>(rows);
 }
@@ -578,9 +548,8 @@ static unique_ptr<FunctionData> MmcifTablesBind(ClientContext &context, TableFun
 		auto category = reader->GetCategoryName(i);
 		auto metadata = MmcifCategoryMetadata::Lookup(category);
 		result->rows.push_back({Value(category), Value(DictionaryIndex::GetCategoryUrl(category)),
-		                        Value::BIGINT(NumericCast<int64_t>(reader->GetColumns(i).size())),
-		                        metadata.is_single_row, metadata.description, metadata.category_groups,
-		                        metadata.is_mandatory});
+		                        Value::BIGINT(NumericCast<int64_t>(reader->ColumnCount(i))), metadata.is_single_row,
+		                        metadata.description, metadata.category_groups, metadata.is_mandatory});
 	}
 	names = {"table_name",  "comment",         "column_count", "is_single_row",
 	         "description", "category_groups", "is_mandatory"};
