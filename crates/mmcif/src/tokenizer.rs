@@ -126,6 +126,11 @@ impl<'a> Tokenizer<'a> {
         }
     }
 
+    /// Where the next token is searched. A new tokenizer can continue there.
+    pub(crate) fn position(&self) -> usize {
+        self.pos
+    }
+
     fn skip_blank(&mut self) {
         while let Some(&byte) = self.text.get(self.pos) {
             if is_space(byte) {
