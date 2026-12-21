@@ -1011,6 +1011,15 @@ TEST_CASE("mmcif_ffi opens an index and returns errors", "[mmcif][ffi]") {
 	REQUIRE_FALSE(mmcif_ffi_known_row_count(index, category, &rows));
 	REQUIRE(mmcif_ffi_row_count(index, category, &rows) == nullptr);
 	REQUIRE(rows == 2);
+
+	auto scan = mmcif_ffi_scan_new(index, category);
+	const size_t columns[] = {1};
+	MmcifFfiBytes cells[3];
+	REQUIRE(mmcif_ffi_scan_next(index, scan, columns, 1, cells, 3, &rows) == nullptr);
+	REQUIRE(rows == 2);
+	REQUIRE(text(cells[0]) == "2");
+	REQUIRE(text(cells[1]) == "4");
+	mmcif_ffi_scan_free(scan);
 	mmcif_ffi_index_free(index);
 
 	const std::string name = "missing";

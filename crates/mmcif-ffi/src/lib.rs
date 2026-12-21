@@ -3,17 +3,19 @@
 //!
 //! The rules for the caller:
 //!
-//! - A pointer from an `open` function, and each error, must be freed one time
+//! - A pointer from an `open` or `new` function, and each error, must be freed one time
 //!   with its `free` function.
 //! - The bytes that a function returns belong to the index or the error. They
 //!   are valid until that is freed.
-//! - An index does not change, so more than one thread can use it.
+//! - An index does not change, so more than one thread can use it. A scan does
+//!   change, so each thread needs its own.
 //! - Categories, columns and blocks are numbers that start at 0. If there is no
 //!   such number, a name is empty and a count is 0.
 
+use std::mem::MaybeUninit;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
-use mmcif::{Category, Error, Index};
+use mmcif::{Category, Cursor, Error, Index};
 
 /// Bytes that are not necessarily UTF-8, and that have no zero at the end.
 #[repr(C)]
@@ -48,7 +50,11 @@ impl From<&[u8]> for MmcifFfiBytes {
 
 impl From<Option<&[u8]>> for MmcifFfiBytes {
     fn from(bytes: Option<&[u8]>) -> Self {
-        bytes.unwrap_or_default().into()
+        let null = Self {
+            data: std::ptr::null(),
+            len: 0,
+        };
+        bytes.map_or(null, Self::from)
     }
 }
 
@@ -274,6 +280,83 @@ pub extern "C" fn mmcif_ffi_known_row_count(
     known.is_some()
 }
 
+/// A place in the rows of one category.
+#[derive(Debug)]
+pub struct MmcifFfiScan {
+    category: usize,
+    /// `None` if there is no such category.
+    cursor: Option<Cursor>,
+}
+
+/// Starts a scan before the first row of a category. It does not read anything.
+#[unsafe(no_mangle)]
+pub extern "C" fn mmcif_ffi_scan_new(index: &MmcifFfiIndex, category: usize) -> Box<MmcifFfiScan> {
+    let cursor = index.category(category).map(|found| found.cursor());
+    Box::new(MmcifFfiScan { category, cursor })
+}
+
+/// Frees a scan. Null is allowed.
+#[unsafe(no_mangle)]
+pub extern "C" fn mmcif_ffi_scan_free(scan: Option<Box<MmcifFfiScan>>) {
+    drop(scan);
+}
+
+/// Reads the next rows, and sets `rows` to their number. It is less than `max_rows`
+/// only at the end of the category. Returns null, or an error.
+///
+/// `columns` has the columns to read, in any order. The cell of row `r` and of the
+/// column at `columns[c]` goes to `cells[c * max_rows + r]`. It has the value
+/// without quotes, as a part of the text of the index. Its `data` is null if the
+/// value is null or not there. An empty value has a `data` that is not null.
+///
+/// # Safety
+///
+/// `columns` must point to `column_count` numbers, and `cells` to space for
+/// `column_count * max_rows` cells. `index` must be the one that the scan started
+/// with.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn mmcif_ffi_scan_next(
+    index: &MmcifFfiIndex,
+    scan: &mut MmcifFfiScan,
+    columns: *const usize,
+    column_count: usize,
+    cells: *mut MmcifFfiBytes,
+    max_rows: usize,
+    rows: &mut usize,
+) -> Option<Box<MmcifFfiError>> {
+    guard(|| {
+        *rows = 0;
+        let (Some(category), Some(cursor)) = (index.category(scan.category), &mut scan.cursor)
+        else {
+            return Ok(());
+        };
+        // Both pointers can be null if no column is read, for example to count.
+        let (columns, cells) = if column_count == 0 {
+            (&[][..], &mut [][..])
+        } else {
+            unsafe {
+                (
+                    std::slice::from_raw_parts(columns, column_count),
+                    // The caller does not have to set the cells before.
+                    std::slice::from_raw_parts_mut(
+                        cells.cast::<MaybeUninit<MmcifFfiBytes>>(),
+                        column_count * max_rows,
+                    ),
+                )
+            }
+        };
+        let mut row = vec![None; category.columns().len()];
+        while *rows < max_rows && category.read_row(cursor, &mut row) {
+            for (&column, cells) in columns.iter().zip(cells.chunks_exact_mut(max_rows)) {
+                let value = row[column].filter(|token| !token.is_null());
+                cells[*rows].write(value.map(|token| token.value()).into());
+            }
+            *rows += 1;
+        }
+        Ok(())
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -365,6 +448,77 @@ mod tests {
 
         let error = open(b"\x1f\x8b\x08", None).unwrap_err();
         assert_eq!(mmcif_ffi_error_kind(&error), MmcifFfiErrorKind::Io);
+    }
+
+    /// All rows of a category, read in chunks of `max_rows`.
+    fn scan(
+        index: &MmcifFfiIndex,
+        category: usize,
+        columns: &[usize],
+        max_rows: usize,
+    ) -> Vec<Vec<Option<String>>> {
+        let mut scan = mmcif_ffi_scan_new(index, category);
+        let mut all = Vec::new();
+        loop {
+            let mut cells = vec![MmcifFfiBytes::from(None); columns.len() * max_rows];
+            let mut rows = 9;
+            let error = unsafe {
+                mmcif_ffi_scan_next(
+                    index,
+                    &mut scan,
+                    columns.as_ptr(),
+                    columns.len(),
+                    cells.as_mut_ptr(),
+                    max_rows,
+                    &mut rows,
+                )
+            };
+            assert!(error.is_none());
+            all.extend((0..rows).map(|row| {
+                let cells = cells.iter().skip(row).step_by(max_rows);
+                cells
+                    .map(|cell| (!cell.data.is_null()).then(|| text(*cell).to_owned()))
+                    .collect()
+            }));
+            if rows < max_rows {
+                return all;
+            }
+        }
+    }
+
+    #[test]
+    fn scans_the_selected_columns_in_chunks() {
+        let file = "data_a\nloop_\n_p.x\n_p.y\n1 'a b'\n? ''\n;c\nd\n;\n'.'\n4\n_s.z 5\n_s.w\n";
+        let index = open(file.as_bytes(), None).unwrap();
+        let row = |cells: [Option<&str>; 2]| cells.map(|cell| cell.map(str::to_owned)).to_vec();
+        for max_rows in [1, 2, 3, 4, 100] {
+            assert_eq!(
+                scan(&index, 0, &[1, 0], max_rows),
+                [
+                    row([Some("a b"), Some("1")]),
+                    row([Some(""), None]),
+                    row([Some("."), Some("c\nd")]),
+                    row([None, Some("4")]), // an incomplete last row
+                ]
+            );
+            assert_eq!(scan(&index, 0, &[], max_rows).len(), 4);
+            assert_eq!(scan(&index, 1, &[0, 1], max_rows), [row([Some("5"), None])]);
+            assert!(scan(&index, 2, &[], max_rows).is_empty()); // no such category
+        }
+    }
+
+    #[test]
+    fn a_scan_of_a_column_that_does_not_exist_is_an_error() {
+        let index = open(TEXT.as_bytes(), None).unwrap();
+        let mut scan = mmcif_ffi_scan_new(&index, 0);
+        let (mut cell, mut rows) = (MmcifFfiBytes::from(None), 0);
+        let error =
+            unsafe { mmcif_ffi_scan_next(&index, &mut scan, &2, 1, &mut cell, 1, &mut rows) };
+        assert_eq!(
+            mmcif_ffi_error_kind(&error.unwrap()),
+            MmcifFfiErrorKind::Internal
+        );
+        mmcif_ffi_scan_free(Some(scan));
     }
 
     #[test]

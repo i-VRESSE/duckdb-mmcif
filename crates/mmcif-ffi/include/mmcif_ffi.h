@@ -27,6 +27,9 @@ typedef struct MmcifFfiError MmcifFfiError;
 // One data block of a file.
 typedef struct MmcifFfiIndex MmcifFfiIndex;
 
+// A place in the rows of one category.
+typedef struct MmcifFfiScan MmcifFfiScan;
+
 // Bytes that are not necessarily UTF-8, and that have no zero at the end.
 typedef struct MmcifFfiBytes {
   // Can be null if `len` is 0.
@@ -109,6 +112,33 @@ struct MmcifFfiError *mmcif_ffi_row_count(const struct MmcifFfiIndex *index,
 // Sets `rows` to the number of rows if it is known without reading the values.
 // Returns false if it is not, and does not change `rows` then.
 bool mmcif_ffi_known_row_count(const struct MmcifFfiIndex *index, size_t category, size_t *rows);
+
+// Starts a scan before the first row of a category. It does not read anything.
+struct MmcifFfiScan *mmcif_ffi_scan_new(const struct MmcifFfiIndex *index, size_t category);
+
+// Frees a scan. Null is allowed.
+void mmcif_ffi_scan_free(struct MmcifFfiScan *scan);
+
+// Reads the next rows, and sets `rows` to their number. It is less than `max_rows`
+// only at the end of the category. Returns null, or an error.
+//
+// `columns` has the columns to read, in any order. The cell of row `r` and of the
+// column at `columns[c]` goes to `cells[c * max_rows + r]`. It has the value
+// without quotes, as a part of the text of the index. Its `data` is null if the
+// value is null or not there. An empty value has a `data` that is not null.
+//
+// # Safety
+//
+// `columns` must point to `column_count` numbers, and `cells` to space for
+// `column_count * max_rows` cells. `index` must be the one that the scan started
+// with.
+struct MmcifFfiError *mmcif_ffi_scan_next(const struct MmcifFfiIndex *index,
+                                          struct MmcifFfiScan *scan,
+                                          const size_t *columns,
+                                          size_t column_count,
+                                          struct MmcifFfiBytes *cells,
+                                          size_t max_rows,
+                                          size_t *rows);
 
 #ifdef __cplusplus
 }  // extern "C"
