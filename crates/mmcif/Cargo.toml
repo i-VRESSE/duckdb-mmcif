@@ -1,0 +1,17 @@
+[package]
+name = "mmcif"
+version = "0.1.0-rc1"
+edition = "2024"
+rust-version = "1.91"
+description = "placeholder"
+license = "Apache-2.0"
+repository = "https://github.com/i-VRESSE/duckdb-mmcif"
+keywords = ["mmcif", "cif", "pdb", "structural-biology", "parser"]
+categories = ["parser-implementations", "science"]
+
+[dependencies]
+memchr = "2.8"
+
+[lints.rust]
+missing_docs = "warn"
+unsafe_code = "forbid"
