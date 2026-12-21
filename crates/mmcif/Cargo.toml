@@ -10,7 +10,9 @@ keywords = ["mmcif", "cif", "pdb", "structural-biology", "parser"]
 categories = ["parser-implementations", "science"]
 
 [dependencies]
+flate2 = "1.1.11"
 memchr = "2.8"
+thiserror = "2.0.21"
 
 [lints.rust]
 missing_docs = "warn"
