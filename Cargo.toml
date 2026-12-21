@@ -1,0 +1,3 @@
+[workspace]
+members = ["crates/mmcif", "crates/mmcif-ffi"]
+resolver = "3"

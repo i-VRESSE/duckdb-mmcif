@@ -23,6 +23,20 @@ jobs:
       - uses: actions/checkout@v4
       - run: python3 -m unittest discover -s test/python
 
+  rust-check:
+    name: Check Rust crates
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions-rust-lang/setup-rust-toolchain@3f76200202540b8520e0c156f4476e06c333d410 # v2.0.2
+        with:
+          components: clippy, rustfmt
+      - run: cargo fmt --all --check
+      - run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - run: cargo test --workspace --locked
+
   duckdb-stable-build:
     name: Build extension binaries (stable)
     uses: duckdb/extension-ci-tools/.github/workflows/_extension_distribution.yml@v2.0-cyanoptera
@@ -30,6 +44,7 @@ jobs:
       duckdb_version: v2.0.0
       ci_tools_version: v2.0-cyanoptera
       extension_name: mmcif
+      extra_toolchains: rust
 
   code-quality-check:
     name: Code Quality Check

@@ -57,7 +57,7 @@ save_
             self.assertEqual(gzip.decompress(a.read_bytes()), b"# header\n_entry.id\tVARCHAR\n")
 
     def test_bundled_schema_contains_previously_omitted_valid_items(self):
-        with gzip.open(ROOT / "dict/mmcif_type_index.tsv.gz", "rt") as source:
+        with gzip.open(ROOT / "crates/mmcif/dict/mmcif_type_index.tsv.gz", "rt") as source:
             items = dict(line.rstrip("\n").split("\t") for line in source if not line.startswith("#"))
         self.assertEqual(items["_atom_site.id"], "VARCHAR")
         self.assertEqual(items["_atom_site.Cartn_x"], "DOUBLE")

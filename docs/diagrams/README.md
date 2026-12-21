@@ -59,7 +59,7 @@ python3 scripts/mmcif_relationships_diagram.py \
 ```
 
 Source dictionary versions and checksums used for these diagrams match
-[`dict/sources.json`](../../dict/sources.json).
+[`crates/mmcif/dict/sources.json`](../../crates/mmcif/dict/sources.json).
 
 The EMDB file is the unmodified archive fixture checked into `test/data`;
 its download URL and checksum are recorded in

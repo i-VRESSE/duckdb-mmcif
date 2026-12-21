@@ -2,9 +2,10 @@
 """Generate the combined dictionary artifacts without build/runtime dependencies.
 
 Usage:
-    python3 scripts/generate_type_index.py <dictionary-directory> [--output-dir dict]
+    python3 scripts/generate_type_index.py <dictionary-directory> [--output-dir DIR]
 
-Download the sources listed in dict/sources.json into dictionary-directory first.
+Download the sources listed in crates/mmcif/dict/sources.json into
+dictionary-directory first.
 Source checksums and versions are verified before any artifacts are written.
 Artifacts contain types, links, documentation and category metadata (complete
 keys, row limits, descriptions, groups and mandatory codes).
@@ -16,6 +17,8 @@ import hashlib
 import io
 import json
 from pathlib import Path
+
+DICT_DIR = Path(__file__).resolve().parents[1] / "crates/mmcif/dict"
 
 # Ranges and comma-separated lists are textual values, not scalar numbers.
 NUMERIC_FLOAT = {"float"}
@@ -355,11 +358,11 @@ def generate(directory, output_dir, manifest_path):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("directory", type=Path)
-    parser.add_argument("--output-dir", type=Path, default=Path("dict"))
+    parser.add_argument("--output-dir", type=Path, default=DICT_DIR)
     parser.add_argument(
         "--manifest",
         type=Path,
-        default=Path(__file__).resolve().parents[1] / "dict/sources.json",
+        default=DICT_DIR / "sources.json",
     )
     args = parser.parse_args()
     generate(args.directory, args.output_dir, args.manifest)

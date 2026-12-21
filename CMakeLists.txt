@@ -18,30 +18,45 @@ set(MMCIF_GEN "${CMAKE_CURRENT_BINARY_DIR}/mmcif-gen")
 file(MAKE_DIRECTORY ${MMCIF_GEN})
 include_directories(${MMCIF_GEN})
 
-# No external deps: read/write use the no-deps MmcifIndex/MmcifWriteStore core.
+# The CIF code in Rust (crates/), built with cargo. Corrosion finds the Rust
+# target for the platform, except for WASM.
+if(EMSCRIPTEN)
+  set(Rust_CARGO_TARGET wasm32-unknown-emscripten)
+endif()
+include(FetchContent)
+FetchContent_Declare(
+  Corrosion
+  GIT_REPOSITORY https://github.com/corrosion-rs/corrosion.git
+  GIT_TAG 1499b14e4906a2890f5cee1547c8848db261753d # v0.6.1
+)
+FetchContent_MakeAvailable(Corrosion)
+corrosion_import_crate(MANIFEST_PATH Cargo.toml CRATES mmcif-ffi LOCKED)
+include_directories(crates/mmcif-ffi/include)
 
 # Embed the checked-in gzip'd dictionary artifacts into mmcif_dict_data.hpp so
 # the extension has no runtime data-file dependency. The header is generated
 # into ${MMCIF_GEN}, which is on the include path above.
+set(MMCIF_DICT_DIR ${CMAKE_CURRENT_SOURCE_DIR}/crates/mmcif/dict)
 add_custom_command(
   OUTPUT ${MMCIF_GEN}/mmcif_dict_data.hpp
   COMMAND
     ${CMAKE_COMMAND} -E env python3
     ${CMAKE_CURRENT_SOURCE_DIR}/scripts/embed_artifact.py
     ${MMCIF_GEN}/mmcif_dict_data.hpp
-    ${CMAKE_CURRENT_SOURCE_DIR}/dict/mmcif_type_index.tsv.gz
+    ${MMCIF_DICT_DIR}/mmcif_type_index.tsv.gz
     MMCIFF_TYPE_INDEX_GZ
-    ${CMAKE_CURRENT_SOURCE_DIR}/dict/mmcif_relationships.tsv.gz
+    ${MMCIF_DICT_DIR}/mmcif_relationships.tsv.gz
     MMCIFF_RELATIONSHIPS_GZ
-    ${CMAKE_CURRENT_SOURCE_DIR}/dict/mmcif_documentation.tsv.gz
+    ${MMCIF_DICT_DIR}/mmcif_documentation.tsv.gz
     MMCIFF_DOCUMENTATION_GZ
-    ${CMAKE_CURRENT_SOURCE_DIR}/dict/mmcif_categories.tsv.gz
+    ${MMCIF_DICT_DIR}/mmcif_categories.tsv.gz
     MMCIFF_CATEGORIES_GZ
-  DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/scripts/embed_artifact.py
-          ${CMAKE_CURRENT_SOURCE_DIR}/dict/mmcif_type_index.tsv.gz
-          ${CMAKE_CURRENT_SOURCE_DIR}/dict/mmcif_relationships.tsv.gz
-          ${CMAKE_CURRENT_SOURCE_DIR}/dict/mmcif_documentation.tsv.gz
-          ${CMAKE_CURRENT_SOURCE_DIR}/dict/mmcif_categories.tsv.gz
+  DEPENDS
+    ${CMAKE_CURRENT_SOURCE_DIR}/scripts/embed_artifact.py
+    ${MMCIF_DICT_DIR}/mmcif_type_index.tsv.gz
+    ${MMCIF_DICT_DIR}/mmcif_relationships.tsv.gz
+    ${MMCIF_DICT_DIR}/mmcif_documentation.tsv.gz
+    ${MMCIF_DICT_DIR}/mmcif_categories.tsv.gz
   COMMENT "embedding mmcif dictionary artifacts"
   VERBATIM)
 
@@ -61,6 +76,9 @@ set(EXTENSION_SOURCES
 
 build_static_extension(${TARGET_NAME} ${EXTENSION_SOURCES})
 build_loadable_extension(${TARGET_NAME} " " ${EXTENSION_SOURCES})
+
+target_link_libraries(${EXTENSION_NAME} mmcif_ffi-static)
+target_link_libraries(${LOADABLE_EXTENSION_NAME} mmcif_ffi-static)
 
 add_dependencies(${EXTENSION_NAME} mmcif_dict_data)
 add_dependencies(${LOADABLE_EXTENSION_NAME} mmcif_dict_data)

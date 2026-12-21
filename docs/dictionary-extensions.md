@@ -25,7 +25,7 @@ category and suggest explicit files mode. Dictionary ranges and comma-separated 
 lists also remain `VARCHAR` so values such as `3-174` are preserved.
 
 Shared definitions keep the current base dictionary's types and documentation;
-reviewed type conflicts are recorded in [`dict/sources.json`](../dict/sources.json).
+reviewed type conflicts are recorded in [`crates/mmcif/dict/sources.json`](../crates/mmcif/dict/sources.json).
 That manifest also records bundled dictionary versions and source checksums.
 Older and alternative base dictionaries are not bundled.
 
