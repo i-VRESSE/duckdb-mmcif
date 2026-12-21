@@ -11,10 +11,10 @@
 #define CATCH_CONFIG_MAIN
 #include "catch.hpp"
 
-#include "mmcif_ffi.h"
 #include "mmcif_file.hpp"
 #include "mmcif_index.hpp"
 #include "mmcif_patch.hpp"
+#include "mmcif_rust.hpp"
 #include "mmcif_table_functions.hpp"
 #include "mmcif_write_store.hpp"
 #include "duckdb/execution/execution_context.hpp"
@@ -992,21 +992,15 @@ TEST_CASE("parallel mmcif workers keep independent cursors and completed-file pr
 // ---------------------------------------------------------------------------
 
 TEST_CASE("mmcif_ffi opens an index and returns errors", "[mmcif][ffi]") {
-	auto bytes = [](const std::string &text) {
-		return MmcifFfiBytes {reinterpret_cast<const uint8_t *>(text.data()), text.size()};
-	};
-	auto text = [](MmcifFfiBytes value) {
-		return std::string(reinterpret_cast<const char *>(value.data), value.len);
-	};
 	const std::string file = "data_t\nloop_\n_c.x\n_c.y\n1 2\n3 4\n";
 
 	MmcifFfiIndex *index = nullptr;
-	REQUIRE(mmcif_ffi_index_open(bytes(file), nullptr, &index) == nullptr);
+	REQUIRE(mmcif_ffi_index_open(MmcifToBytes(file), nullptr, &index) == nullptr);
 	REQUIRE(index != nullptr);
 	size_t category = 9;
-	REQUIRE(mmcif_ffi_category_find(index, bytes("C"), &category));
+	REQUIRE(mmcif_ffi_category_find(index, MmcifToBytes("C"), &category));
 	REQUIRE(category == 0);
-	REQUIRE(text(mmcif_ffi_column_name(index, category, 1)) == "y");
+	REQUIRE(MmcifToString(mmcif_ffi_column_name(index, category, 1)) == "y");
 	size_t rows = 0;
 	REQUIRE_FALSE(mmcif_ffi_known_row_count(index, category, &rows));
 	REQUIRE(mmcif_ffi_row_count(index, category, &rows) == nullptr);
@@ -1017,41 +1011,35 @@ TEST_CASE("mmcif_ffi opens an index and returns errors", "[mmcif][ffi]") {
 	MmcifFfiBytes cells[3];
 	REQUIRE(mmcif_ffi_scan_next(index, scan, columns, 1, cells, 3, &rows) == nullptr);
 	REQUIRE(rows == 2);
-	REQUIRE(text(cells[0]) == "2");
-	REQUIRE(text(cells[1]) == "4");
+	REQUIRE(MmcifToString(cells[0]) == "2");
+	REQUIRE(MmcifToString(cells[1]) == "4");
 	mmcif_ffi_scan_free(scan);
 	mmcif_ffi_index_free(index);
 
 	const std::string name = "missing";
-	auto block = bytes(name);
+	auto block = MmcifToBytes(name);
 	index = nullptr;
-	auto error = mmcif_ffi_index_open(bytes(file), &block, &index);
+	auto error = mmcif_ffi_index_open(MmcifToBytes(file), &block, &index);
 	REQUIRE(error != nullptr);
 	REQUIRE(index == nullptr);
 	REQUIRE(mmcif_ffi_error_kind(error) == MmcifFfiErrorKind_InvalidInput);
-	REQUIRE(text(mmcif_ffi_error_message(error)) == "data block 'missing' not present in file");
+	REQUIRE(MmcifToString(mmcif_ffi_error_message(error)) == "data block 'missing' not present in file");
 	mmcif_ffi_error_free(error);
 }
 
 TEST_CASE("mmcif_ffi gives dictionary information", "[mmcif][ffi]") {
-	auto bytes = [](const std::string &text) {
-		return MmcifFfiBytes {reinterpret_cast<const uint8_t *>(text.data()), text.size()};
-	};
-	auto text = [](MmcifFfiBytes value) {
-		return std::string(reinterpret_cast<const char *>(value.data), value.len);
-	};
 	const std::string category = "atom_site";
 	const std::string item = "Cartn_x";
 
-	REQUIRE(mmcif_ffi_dictionary_item_type(bytes(category), bytes(item)) == MmcifFfiItemType_Float);
-	auto info = mmcif_ffi_dictionary_category_info(bytes(category));
-	REQUIRE_FALSE(text(info.description).empty());
+	REQUIRE(mmcif_ffi_dictionary_item_type(MmcifToBytes(category), MmcifToBytes(item)) == MmcifFfiItemType_Float);
+	auto info = mmcif_ffi_dictionary_category_info(MmcifToBytes(category));
+	REQUIRE_FALSE(MmcifToString(info.description).empty());
 	REQUIRE(info.group_count > 0);
 	REQUIRE(info.is_single_row == MmcifFfiAnswer_No);
 	auto link = mmcif_ffi_dictionary_relationship(0);
-	REQUIRE_FALSE(text(link.parent_category).empty());
-	REQUIRE_FALSE(text(link.child_item).empty());
-	auto url = mmcif_ffi_dictionary_item_url(bytes(category), bytes(item));
-	REQUIRE(Contains(text(mmcif_ffi_string_bytes(url)), "/Items/_atom_site.Cartn_x.html"));
+	REQUIRE_FALSE(MmcifToString(link.parent_category).empty());
+	REQUIRE_FALSE(MmcifToString(link.child_item).empty());
+	auto url = mmcif_ffi_dictionary_item_url(MmcifToBytes(category), MmcifToBytes(item));
+	REQUIRE(Contains(MmcifToString(mmcif_ffi_string_bytes(url)), "/Items/_atom_site.Cartn_x.html"));
 	mmcif_ffi_string_free(url);
 }

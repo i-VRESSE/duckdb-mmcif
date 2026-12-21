@@ -246,7 +246,7 @@ TableFunction MmcifTableEntry::GetScanFunction(ClientContext &context, unique_pt
 		result->store = store;
 		result->write_category = cat;
 		for (auto &col : result->column_names) {
-			result->column_types.push_back(DictionaryIndex::Get().LookupType(table_name, col));
+			result->column_types.push_back(DictionaryIndex::LookupType(table_name, col));
 		}
 	} else {
 		// Read-only: shared lazy index, streamed scan. No materialization.
@@ -324,10 +324,9 @@ void MmcifSchemaEntry::Alter(CatalogTransaction transaction, AlterInfo &info) {
 	throw BinderException("mmcif databases are read-only - cannot ALTER");
 }
 
-static ColumnDefinition MmcifColumnDefinition(DictionaryIndex &dictionary, const string &table_name,
-                                              const string &column_name) {
-	ColumnDefinition result(Identifier(column_name), dictionary.LookupType(table_name, column_name));
-	result.SetComment(Value(dictionary.GetItemUrl(table_name, column_name)));
+static ColumnDefinition MmcifColumnDefinition(const string &table_name, const string &column_name) {
+	ColumnDefinition result(Identifier(column_name), DictionaryIndex::LookupType(table_name, column_name));
+	result.SetComment(Value(DictionaryIndex::GetItemUrl(table_name, column_name)));
 	return result;
 }
 
@@ -350,10 +349,9 @@ MmcifTableEntry &MmcifSchemaEntry::GetTableEntry(CatalogTransaction transaction,
 		                      this->catalog->path.c_str());
 	}
 	CreateTableInfo info(*this, Identifier(entry_name));
-	auto &dict = DictionaryIndex::Get();
-	info.comment = Value(dict.GetCategoryUrl(entry_name));
+	info.comment = Value(DictionaryIndex::GetCategoryUrl(entry_name));
 	for (auto &col : *columns) {
-		info.columns.AddColumn(MmcifColumnDefinition(dict, entry_name, col));
+		info.columns.AddColumn(MmcifColumnDefinition(entry_name, col));
 	}
 	auto entry = make_uniq<MmcifTableEntry>(ParentCatalog(), *this, info, entry_name, this->catalog);
 	auto *result = entry.get();

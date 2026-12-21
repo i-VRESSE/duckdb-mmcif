@@ -193,7 +193,7 @@ void MmcifBindIndex(MmcifBindData &result, shared_ptr<MmcifIndex> index, const s
 	result.category = cat;
 	result.column_names = cat->columns;
 	for (auto &col : result.column_names) {
-		result.column_types.push_back(DictionaryIndex::Get().LookupType(table_name, col));
+		result.column_types.push_back(DictionaryIndex::LookupType(table_name, col));
 	}
 }
 
@@ -224,7 +224,7 @@ void MmcifBindFiles(MmcifBindData &result, const vector<string> &paths, const ve
 				auto id = result.column_names.size();
 				columns[name] = id;
 				result.column_names.push_back(name);
-				result.column_types.push_back(DictionaryIndex::Get().LookupType(table_name, name));
+				result.column_types.push_back(DictionaryIndex::LookupType(table_name, name));
 				file.local_to_union.push_back(id);
 			} else {
 				file.local_to_union.push_back(entry->second);
@@ -276,8 +276,8 @@ static unique_ptr<FunctionData> MmcifBind(ClientContext &context, TableFunctionB
 		column_source_mode = StringUtil::Lower(column_source->second.GetValue<string>());
 	}
 	if (column_source_mode == "dictionary") {
-		auto columns = DictionaryIndex::Get().GetColumns(table_name);
-		if (!columns) {
+		auto columns = DictionaryIndex::GetColumns(table_name);
+		if (columns.empty()) {
 			throw BinderException("mmcif: category '%s' is not in the bundled dictionary; use column_source := 'files' "
 			                      "for custom categories",
 			                      table_name);
@@ -289,12 +289,12 @@ static unique_ptr<FunctionData> MmcifBind(ClientContext &context, TableFunctionB
 		if (data_block) {
 			result->data_block = *data_block;
 		}
-		result->column_names.assign(columns->begin(), columns->end());
-		for (auto &name : *columns) {
-			result->column_types.push_back(DictionaryIndex::Get().LookupType(table_name, name));
+		result->column_names.assign(columns.begin(), columns.end());
+		for (auto &name : columns) {
+			result->column_types.push_back(DictionaryIndex::LookupType(table_name, name));
 		}
 		if (result->paths.size() > 1) {
-			for (auto &name : *columns) {
+			for (auto &name : columns) {
 				if (StringUtil::CIEquals(name, "filename")) {
 					throw BinderException("mmcif: category '%s' already contains a filename column", table_name);
 				}
@@ -525,8 +525,7 @@ static double MmcifScanProgress(ClientContext &context, const FunctionData *bind
 // Only singleton metadata supplies a numeric row estimate. Multi-row-allowed
 // and unknown categories have no dictionary-derived count.
 static optional_idx MmcifDictionaryRowEstimate(const string &category) {
-	auto &single_row = MmcifCategoryMetadataIndex::Get().Lookup(category).is_single_row;
-	return !single_row.IsNull() && single_row.GetValue<bool>() ? optional_idx(1) : optional_idx();
+	return MmcifCategoryMetadata::IsSingleRow(category) ? optional_idx(1) : optional_idx();
 }
 
 static optional_idx MmcifCategoryRowEstimate(const MmcifCategory &category) {
@@ -648,10 +647,9 @@ static unique_ptr<FunctionData> MmcifTablesBind(ClientContext &context, TableFun
 	auto file_name = input.inputs[0].GetValue<string>();
 	auto result = make_uniq<MmcifMetaBindData>();
 	auto index = MmcifIndex::Load(file_name, &context, MmcifDataBlock(input).get());
-	auto &dictionary = DictionaryIndex::Get();
 	for (auto &cat : index->GetCategories()) {
-		auto &metadata = MmcifCategoryMetadataIndex::Get().Lookup(cat->name);
-		result->rows.push_back({Value(cat->name), Value(dictionary.GetCategoryUrl(cat->name)),
+		auto metadata = MmcifCategoryMetadata::Lookup(cat->name);
+		result->rows.push_back({Value(cat->name), Value(DictionaryIndex::GetCategoryUrl(cat->name)),
 		                        Value::BIGINT(NumericCast<int64_t>(cat->columns.size())), metadata.is_single_row,
 		                        metadata.description, metadata.category_groups, metadata.is_mandatory});
 	}
@@ -669,14 +667,13 @@ static unique_ptr<FunctionData> MmcifColumnsBind(ClientContext &context, TableFu
 	auto file_name = input.inputs[0].GetValue<string>();
 	auto result = make_uniq<MmcifMetaBindData>();
 	auto index = MmcifIndex::Load(file_name, &context, MmcifDataBlock(input).get());
-	auto &dictionary = DictionaryIndex::Get();
 	for (auto &cat : index->GetCategories()) {
 		auto &category = cat->name;
 		for (idx_t column_index = 0; column_index < cat->columns.size(); column_index++) {
 			auto &col = cat->columns[column_index];
-			auto type = dictionary.LookupType(category, col);
+			auto type = DictionaryIndex::LookupType(category, col);
 			vector<Value> row = {Value(category), Value(col), Value::INTEGER(NumericCast<int32_t>(column_index + 1)),
-			                     Value(dictionary.GetItemUrl(category, col)), Value(type.ToString())};
+			                     Value(DictionaryIndex::GetItemUrl(category, col)), Value(type.ToString())};
 			result->rows.push_back(std::move(row));
 		}
 	}
@@ -684,14 +681,6 @@ static unique_ptr<FunctionData> MmcifColumnsBind(ClientContext &context, TableFu
 	return_types = {LogicalType::VARCHAR, LogicalType::VARCHAR, LogicalType::INTEGER, LogicalType::VARCHAR,
 	                LogicalType::VARCHAR};
 	return std::move(result);
-}
-
-// Split a "_category.item" key into (category, column), dropping the leading '_'.
-static std::pair<string, string> MmcifSplitItem(const string &item) {
-	auto dot = item.find('.');
-	auto category = item.substr(1, dot - 1);
-	auto column = item.substr(dot + 1);
-	return {std::move(category), std::move(column)};
 }
 
 // mmcif_relationships(file): parent_table, parent_column, child_table, child_column
@@ -702,12 +691,10 @@ static unique_ptr<FunctionData> MmcifRelationshipsBind(ClientContext &context, T
 	auto index = MmcifIndex::Load(file_name, &context, MmcifDataBlock(input).get());
 	auto categories = index->GetCategoryNames();
 	case_insensitive_set_t present(categories.begin(), categories.end());
-	for (auto &rel : DictionaryIndex::Get().GetRelationships()) {
-		auto parent_item = MmcifSplitItem(rel.first);
-		auto child_item = MmcifSplitItem(rel.second);
-		if (present.find(parent_item.first) != present.end() && present.find(child_item.first) != present.end()) {
-			vector<Value> row = {Value(parent_item.first), Value(parent_item.second), Value(child_item.first),
-			                     Value(child_item.second)};
+	for (auto &rel : DictionaryIndex::GetRelationships()) {
+		if (present.find(rel.parent_category) != present.end() && present.find(rel.child_category) != present.end()) {
+			vector<Value> row = {Value(rel.parent_category), Value(rel.parent_item), Value(rel.child_category),
+			                     Value(rel.child_item)};
 			result->rows.push_back(std::move(row));
 		}
 	}
