@@ -59,6 +59,7 @@ impl Entry {
 #[derive(Debug)]
 struct Single {
     column: usize,
+    tag: Range<usize>,
     /// Empty when the item has no value.
     value: Range<usize>,
 }
@@ -121,17 +122,26 @@ impl Index {
 
     /// The categories, in the order of the file.
     pub fn categories(&self) -> impl ExactSizeIterator<Item = Category<'_>> {
-        self.categories.iter().map(|entry| Category {
+        (0..self.categories.len()).map(|position| self.category_at(position))
+    }
+
+    pub(crate) fn category_at(&self, position: usize) -> Category<'_> {
+        Category {
             text: &self.text,
-            entry,
-        })
+            entry: &self.categories[position],
+        }
     }
 
     /// The first category with this name. Upper and lower case are the same.
     pub fn category(&self, name: impl AsRef<[u8]>) -> Option<Category<'_>> {
-        let name = name.as_ref();
-        self.categories()
-            .find(|category| category.name().eq_ignore_ascii_case(name))
+        let position = self.category_position(name.as_ref())?;
+        Some(self.category_at(position))
+    }
+
+    pub(crate) fn category_position(&self, name: &[u8]) -> Option<usize> {
+        self.categories
+            .iter()
+            .position(|entry| entry.name.eq_ignore_ascii_case(name))
     }
 }
 
@@ -176,10 +186,48 @@ impl<'a> Category<'a> {
     /// The rows. Each row has one cell for each column. A cell is `None` if the
     /// file has no value there, for example in an incomplete last row.
     pub fn rows(&self) -> Rows<'a> {
+        self.rows_in(self.entry.data.clone())
+    }
+
+    fn rows_in(&self, range: Range<usize>) -> Rows<'a> {
         Rows {
             category: *self,
-            tokens: self.tokens(),
+            tokens: Tokenizer::with_range(self.text, range),
             done: false,
+        }
+    }
+
+    /// Where each row is: from its first value to the end of its last value. The
+    /// row of a category that is not a loop starts at its first tag.
+    pub(crate) fn row_ranges(&self) -> Vec<Range<usize>> {
+        let mut ranges = Vec::new();
+        if let [first, ..] = self.singles() {
+            let last = self.singles().last().unwrap_or(first);
+            ranges.push(first.tag.start..last.value.end);
+            return ranges;
+        }
+        let others = self.entry.loop_columns.len() - 1;
+        let mut tokens = self.tokens();
+        while let Some(first) = tokens.next() {
+            let last = tokens.by_ref().take(others).last().unwrap_or(first);
+            ranges.push(first.range().start..last.range().end);
+        }
+        ranges
+    }
+
+    /// The cells of the row at `range`, which comes from
+    /// [`Category::row_ranges`].
+    pub(crate) fn row(&self, range: Range<usize>) -> Vec<Option<Token<'a>>> {
+        self.rows_in(range).next().expect("the range has a row")
+    }
+
+    /// The items of a category that is not a loop. A loop has none.
+    fn singles(&self) -> &'a [Single] {
+        // Items that directly follow a loop are columns without values.
+        if self.is_loop() {
+            &[]
+        } else {
+            &self.entry.singles
         }
     }
 
@@ -358,7 +406,11 @@ impl<'a> Builder<'a> {
         let column = entry.column(item);
         // Do not read the lines of the value as tags.
         let next = next_line(text, value.end - 1);
-        entry.singles.push(Single { column, value });
+        entry.singles.push(Single {
+            column,
+            tag: tag..tag_end,
+            value,
+        });
         next
     }
 

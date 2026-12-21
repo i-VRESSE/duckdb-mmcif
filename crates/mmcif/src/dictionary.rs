@@ -1,7 +1,7 @@
 //! What the PDBx/mmCIF dictionary says about categories and items.
 
 use std::collections::HashMap;
-use std::io::Read;
+use std::io;
 use std::sync::LazyLock;
 
 use flate2::read::GzDecoder;
@@ -80,19 +80,21 @@ impl Dictionary {
 
     /// The type of an item. An unknown item is [`ItemType::Text`].
     pub fn item_type(&self, category: impl AsRef<[u8]>, item: impl AsRef<[u8]>) -> ItemType {
-        let key = item_name(category.as_ref(), item.as_ref()).to_ascii_lowercase();
-        self.types.get(&key).copied().unwrap_or(ItemType::Text)
+        let name = item_name(category.as_ref(), item.as_ref());
+        self.types
+            .get(&key(name))
+            .copied()
+            .unwrap_or(ItemType::Text)
     }
 
     /// All items of a category. `None` if the category is unknown.
     pub fn items(&self, category: impl AsRef<[u8]>) -> Option<&[&'static str]> {
-        let key = category.as_ref().to_ascii_lowercase();
-        self.items.get(&key).map(Vec::as_slice)
+        self.items.get(&key(category)).map(Vec::as_slice)
     }
 
     /// What the dictionary says about a category. `None` if it is unknown.
     pub fn category(&self, category: impl AsRef<[u8]>) -> Option<&CategoryInfo> {
-        self.categories.get(&category.as_ref().to_ascii_lowercase())
+        self.categories.get(&key(category))
     }
 
     /// The web page of a category, in the dictionary that defines it.
@@ -111,7 +113,7 @@ impl Dictionary {
     }
 
     fn url(&self, section: &str, name: &[u8]) -> String {
-        match self.documentation.get(&name.to_ascii_lowercase()) {
+        match self.documentation.get(&key(name)) {
             Some(Documentation { name, url }) => format!("{url}/{section}/{name}.html"),
             None => {
                 let name = String::from_utf8_lossy(name);
@@ -173,8 +175,9 @@ impl Dictionary {
     }
 }
 
-fn key(name: &str) -> Vec<u8> {
-    name.to_ascii_lowercase().into_bytes()
+/// How a name is stored in the maps.
+fn key(name: impl AsRef<[u8]>) -> Vec<u8> {
+    name.as_ref().to_ascii_lowercase()
 }
 
 fn item_name(category: &[u8], item: &[u8]) -> Vec<u8> {
@@ -190,10 +193,7 @@ fn split_item(name: &'static str) -> (&'static str, &'static str) {
 
 /// The rows of a bundled TSV file, without its comments.
 fn rows<const N: usize>(gzip: &[u8]) -> impl Iterator<Item = [&'static str; N]> {
-    let mut text = String::new();
-    GzDecoder::new(gzip)
-        .read_to_string(&mut text)
-        .expect("the bundled dictionary is valid");
+    let text = io::read_to_string(GzDecoder::new(gzip)).expect("the bundled dictionary is valid");
     // The dictionary lives as long as the program, so its names can too.
     let text: &'static str = text.leak();
     text.lines()
