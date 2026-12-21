@@ -7,7 +7,7 @@ namespace duckdb {
 static Value MmcifAnswerValue(MmcifFfiAnswer answer) {
 	return answer == MmcifFfiAnswer_Unknown ? Value(LogicalType::BOOLEAN)
 	                                        : Value::BOOLEAN(answer == MmcifFfiAnswer_Yes);
-			}
+}
 
 MmcifCategoryMetadata MmcifCategoryMetadata::Lookup(const string &category) {
 	auto info = mmcif_ffi_dictionary_category_info(MmcifToBytes(category));
@@ -16,7 +16,7 @@ MmcifCategoryMetadata MmcifCategoryMetadata::Lookup(const string &category) {
 	result.is_mandatory = MmcifAnswerValue(info.is_mandatory);
 	if (info.description.data) {
 		result.description = Value(MmcifToString(info.description));
-		}
+	}
 	if (info.group_count > 0) {
 		vector<Value> groups;
 		for (idx_t i = 0; i < info.group_count; i++) {
