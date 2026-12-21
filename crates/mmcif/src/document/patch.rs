@@ -46,8 +46,7 @@ fn form(value: &[u8]) -> Option<Form> {
     // values, and some readers need that.
     let quote = single
         || double
-        || has(b' ')
-        || has(b'\t')
+        || value.iter().any(|&byte| is_space(byte))
         || is_keyword(value)
         || matches!(
             value,
@@ -383,7 +382,12 @@ impl Line {
                 self.finish();
                 self.text.push(b';');
                 self.text.extend(value);
-                self.text.extend(self.ending);
+                // The "\r" of a "\r\n" is not part of the value, so a value that
+                // ends with "\r" needs one more.
+                self.text.extend(match value {
+                    [.., b'\r'] => b"\r\n",
+                    _ => self.ending,
+                });
                 self.text.push(b';');
                 self.at_line_start = false;
                 self.after_text_field = true;
@@ -623,10 +627,10 @@ mod tests {
     }
 
     #[test]
-    fn a_text_field_keeps_newlines_at_its_end() {
+    fn a_text_field_keeps_line_breaks_at_its_end() {
         for ending in ["\n", "\r\n"] {
             let before = format!("data_t{ending}_e.note original{ending}");
-            for value in ["hello\n", "hello\n\n", "\n"] {
+            for value in ["hello\n", "hello\n\n", "\n", "a\nb\r", "a\r\n\r"] {
                 let after = change(&before, "e", |e| e.update(0, 0, value).unwrap());
                 assert_eq!(rows(&after, "e"), [some(&[value])]);
             }
@@ -646,6 +650,10 @@ mod tests {
         for value in [
             "two words",
             "a\tb",
+            "a\rb",
+            "a\r",
+            "a\x0bb",
+            "\x0c",
             "a\"b",
             "#x",
             "_x",
