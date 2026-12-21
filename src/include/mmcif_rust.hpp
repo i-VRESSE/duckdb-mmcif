@@ -30,6 +30,9 @@ struct MmcifRustDeleter {
 	void operator()(MmcifFfiIndex *index) const {
 		mmcif_ffi_index_free(index);
 	}
+	void operator()(MmcifFfiScan *scan) const {
+		mmcif_ffi_scan_free(scan);
+	}
 };
 
 template <class T>

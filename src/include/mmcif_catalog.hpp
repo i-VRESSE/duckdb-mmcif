@@ -38,6 +38,7 @@
 #include <vector>
 
 #include "mmcif_index.hpp"
+#include "mmcif_reader.hpp"
 #include "mmcif_write_store.hpp"
 
 namespace duckdb {
@@ -119,16 +120,17 @@ public:
 	// Last committed write store (write mode only); guarded by write_lock.
 	shared_ptr<MmcifWriteStore> write_store;
 	mutex write_lock;
-	// Lazy index: built on first resolve (at attach in write mode), then reused
-	// for every schema lookup, scan, and metadata query in this catalog. DML
-	// never changes columns, so write mode resolves tables through it too.
-	// The process-level content cache lives in MmcifIndex::Load.
-	shared_ptr<MmcifIndex> index;
-	mutex index_lock;
+	// Lazy reader (read-only mode only): made on first resolve, then reused for
+	// every schema lookup, scan, and metadata query in this catalog.
+	// The process-level content cache lives in MmcifReader::Load.
+	shared_ptr<MmcifReader> reader;
+	mutex reader_lock;
 
-	shared_ptr<MmcifIndex> GetIndex(optional_ptr<ClientContext> context);
-	// Columns of a category in the index; nullptr if absent.
-	const std::vector<string> *FindColumns(optional_ptr<ClientContext> context, const string &table_name);
+	shared_ptr<MmcifReader> GetReader(optional_ptr<ClientContext> context);
+	// Columns of a category; empty if absent. DML never changes columns, so in
+	// write mode they come from the committed store.
+	vector<string> FindColumns(optional_ptr<ClientContext> context, const string &table_name);
+	vector<string> GetCategoryNames(ClientContext &context);
 	// The calling transaction's store: its snapshot, or its private copy once it wrote.
 	shared_ptr<MmcifWriteStore> ReadStore(ClientContext &context);
 	// The calling transaction's private store, copied from its snapshot on first use.

@@ -1,6 +1,7 @@
 #include "mmcif_reader.hpp"
 
 #include "duckdb/common/exception.hpp"
+#include "duckdb/common/vector_size.hpp"
 
 #include "mmcif_file.hpp"
 #include "mmcif_file_cache.hpp"
@@ -67,6 +68,14 @@ string MmcifReader::GetCategoryName(idx_t category) const {
 	return MmcifToString(mmcif_ffi_category_name(index.get(), category));
 }
 
+vector<string> MmcifReader::GetCategoryNames() const {
+	vector<string> names;
+	for (idx_t category = 0; category < CategoryCount(); category++) {
+		names.push_back(GetCategoryName(category));
+	}
+	return names;
+}
+
 optional_idx MmcifReader::FindCategory(const string &name) const {
 	size_t category;
 	bool found = mmcif_ffi_category_find(index.get(), MmcifToBytes(name), &category);
@@ -92,6 +101,22 @@ optional_idx MmcifReader::GetKnownRowCount(idx_t category) const {
 	size_t rows;
 	bool known = mmcif_ffi_known_row_count(index.get(), category, &rows);
 	return known ? optional_idx(rows) : optional_idx();
+}
+
+MmcifReaderScan::MmcifReaderScan(shared_ptr<MmcifReader> reader_p, idx_t category, vector<size_t> columns_p)
+    : reader(std::move(reader_p)), columns(std::move(columns_p)), cells(columns.size() * STANDARD_VECTOR_SIZE),
+      scan(mmcif_ffi_scan_new(reader->index.get(), category)) {
+}
+
+idx_t MmcifReaderScan::Next() {
+	size_t rows = 0;
+	MmcifCheck(mmcif_ffi_scan_next(reader->index.get(), scan.get(), columns.data(), columns.size(), cells.data(),
+	                               STANDARD_VECTOR_SIZE, &rows));
+	return rows;
+}
+
+const MmcifFfiBytes *MmcifReaderScan::GetCells(idx_t position) const {
+	return cells.data() + position * STANDARD_VECTOR_SIZE;
 }
 
 } // namespace duckdb

@@ -33,6 +33,7 @@ public:
 	// Categories are numbers from 0, in file order.
 	idx_t CategoryCount() const;
 	string GetCategoryName(idx_t category) const;
+	vector<string> GetCategoryNames() const;
 	// The first category with this name (case-insensitive). Invalid if absent.
 	optional_idx FindCategory(const string &name) const;
 	// The item names, in first-seen order.
@@ -44,7 +45,29 @@ public:
 	optional_idx GetKnownRowCount(idx_t category) const;
 
 private:
+	friend class MmcifReaderScan;
 	MmcifRustPtr<MmcifFfiIndex> index;
+};
+
+// Reads the rows of one category in chunks. Each thread needs its own scan.
+class MmcifReaderScan {
+public:
+	// Reads only `columns`, which can be empty, for example to count.
+	MmcifReaderScan(shared_ptr<MmcifReader> reader, idx_t category, vector<size_t> columns);
+
+	// Reads the next rows, up to STANDARD_VECTOR_SIZE. Returns their number: 0
+	// after the last row.
+	idx_t Next();
+	// The cells of the rows that Next read, for the column at this position in
+	// `columns`. A cell without data is NULL. The cells point into the text of the
+	// reader, so they are valid while the reader lives.
+	const MmcifFfiBytes *GetCells(idx_t position) const;
+
+private:
+	shared_ptr<MmcifReader> reader;
+	vector<size_t> columns;
+	vector<MmcifFfiBytes> cells;
+	MmcifRustPtr<MmcifFfiScan> scan;
 };
 
 } // namespace duckdb
