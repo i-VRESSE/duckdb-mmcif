@@ -10,7 +10,6 @@ publish = false
 [lib]
 name = "mmcif_ffi"
 crate-type = ["staticlib"]
-test = false
 doctest = false
 
 [dependencies]

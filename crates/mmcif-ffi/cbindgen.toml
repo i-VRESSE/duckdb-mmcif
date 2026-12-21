@@ -1,0 +1,17 @@
+language = "C"
+header = """
+// C interface of the Rust crate mmcif, for the DuckDB extension. The rules for
+// the caller are at the top of src/lib.rs."""
+autogen_warning = """
+// Generated from src/lib.rs. Do not edit it. To write it again, run this in
+// crates/mmcif-ffi:
+//   cbindgen --output include/mmcif_ffi.h"""
+pragma_once = true
+cpp_compat = true
+no_includes = true
+sys_includes = ["stdbool.h", "stddef.h", "stdint.h"]
+usize_is_size_t = true
+documentation_style = "c99"
+
+[enum]
+prefix_with_name = true

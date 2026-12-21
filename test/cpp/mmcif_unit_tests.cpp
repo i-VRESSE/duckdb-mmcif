@@ -11,6 +11,7 @@
 #define CATCH_CONFIG_MAIN
 #include "catch.hpp"
 
+#include "mmcif_ffi.h"
 #include "mmcif_file.hpp"
 #include "mmcif_index.hpp"
 #include "mmcif_patch.hpp"
@@ -983,4 +984,42 @@ TEST_CASE("parallel mmcif workers keep independent cursors and completed-file pr
 		REQUIRE_THROWS_AS(function.function(context, input, output), InterruptException);
 		context.ClearInterrupt();
 	}
+}
+
+// ---------------------------------------------------------------------------
+// The C interface of the Rust crate (mmcif_ffi.h). Its Rust tests cover the
+// results; this checks that C++ and Rust agree on the types.
+// ---------------------------------------------------------------------------
+
+TEST_CASE("mmcif_ffi opens an index and returns errors", "[mmcif][ffi]") {
+	auto bytes = [](const std::string &text) {
+		return MmcifFfiBytes {reinterpret_cast<const uint8_t *>(text.data()), text.size()};
+	};
+	auto text = [](MmcifFfiBytes value) {
+		return std::string(reinterpret_cast<const char *>(value.data), value.len);
+	};
+	const std::string file = "data_t\nloop_\n_c.x\n_c.y\n1 2\n3 4\n";
+
+	MmcifFfiIndex *index = nullptr;
+	REQUIRE(mmcif_ffi_index_open(bytes(file), nullptr, &index) == nullptr);
+	REQUIRE(index != nullptr);
+	size_t category = 9;
+	REQUIRE(mmcif_ffi_category_find(index, bytes("C"), &category));
+	REQUIRE(category == 0);
+	REQUIRE(text(mmcif_ffi_column_name(index, category, 1)) == "y");
+	size_t rows = 0;
+	REQUIRE_FALSE(mmcif_ffi_known_row_count(index, category, &rows));
+	REQUIRE(mmcif_ffi_row_count(index, category, &rows) == nullptr);
+	REQUIRE(rows == 2);
+	mmcif_ffi_index_free(index);
+
+	const std::string name = "missing";
+	auto block = bytes(name);
+	index = nullptr;
+	auto error = mmcif_ffi_index_open(bytes(file), &block, &index);
+	REQUIRE(error != nullptr);
+	REQUIRE(index == nullptr);
+	REQUIRE(mmcif_ffi_error_kind(error) == MmcifFfiErrorKind_InvalidInput);
+	REQUIRE(text(mmcif_ffi_error_message(error)) == "data block 'missing' not present in file");
+	mmcif_ffi_error_free(error);
 }
