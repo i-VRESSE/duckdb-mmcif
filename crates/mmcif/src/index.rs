@@ -57,11 +57,11 @@ impl Entry {
 
 /// One `_category.item value` pair.
 #[derive(Debug)]
-struct Single {
-    column: usize,
-    tag: Range<usize>,
-    /// Empty when the item has no value.
-    value: Range<usize>,
+pub(crate) struct Single {
+    pub(crate) column: usize,
+    pub(crate) tag: Range<usize>,
+    /// Empty when the item has no value. It is then the place for one.
+    pub(crate) value: Range<usize>,
 }
 
 impl Index {
@@ -221,8 +221,28 @@ impl<'a> Category<'a> {
         self.rows_in(range).next().expect("the range has a row")
     }
 
+    /// Where the cells of the row at `range` are. An empty range is the place for
+    /// a value that is not there.
+    pub(crate) fn cell_ranges(&self, range: Range<usize>) -> Vec<Option<Range<usize>>> {
+        if self.is_loop() {
+            let cells = self.row(range).into_iter();
+            return cells.map(|cell| cell.map(|token| token.range())).collect();
+        }
+        let mut cells = vec![None; self.entry.columns.len()];
+        for single in self.singles() {
+            cells[single.column] = Some(single.value.clone());
+        }
+        cells
+    }
+
+    /// Where the values of a loop are. The end is 0 if the header of the loop has
+    /// a second category after this one.
+    pub(crate) fn data(&self) -> Range<usize> {
+        self.entry.data.clone()
+    }
+
     /// The items of a category that is not a loop. A loop has none.
-    fn singles(&self) -> &'a [Single] {
+    pub(crate) fn singles(&self) -> &'a [Single] {
         // Items that directly follow a loop are columns without values.
         if self.is_loop() {
             &[]
@@ -448,8 +468,15 @@ fn starts_with_word(text: &[u8], word: &[u8]) -> bool {
 }
 
 fn is_tag_or_keyword(token: &[u8]) -> bool {
+    token.starts_with(b"_") || is_keyword(token)
+}
+
+/// Whether a word starts with a CIF keyword.
+pub(crate) fn is_keyword(word: &[u8]) -> bool {
     const KEYWORDS: [&[u8]; 5] = [b"loop_", b"data_", b"save_", b"global_", b"stop_"];
-    token.starts_with(b"_") || KEYWORDS.iter().any(|word| starts_with_word(token, word))
+    KEYWORDS
+        .iter()
+        .any(|keyword| starts_with_word(word, keyword))
 }
 
 /// The last place where a token can start with `data_`. A token starts at the
@@ -466,12 +493,12 @@ fn last_data_word(text: &[u8]) -> Option<usize> {
 }
 
 /// The start of the line after the one at `at`, or the end of the text.
-fn next_line(text: &[u8], at: usize) -> usize {
+pub(crate) fn next_line(text: &[u8], at: usize) -> usize {
     text.len().min(line_end(text, at) + 1)
 }
 
 /// The start of the line at `at`.
-fn line_start(text: &[u8], at: usize) -> usize {
+pub(crate) fn line_start(text: &[u8], at: usize) -> usize {
     memchr::memrchr(b'\n', &text[..at]).map_or(0, |newline| newline + 1)
 }
 

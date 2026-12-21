@@ -1,10 +1,12 @@
 //! The rows of a data block, with the changes that are made to them.
 
+mod patch;
+
 use std::ops::Range;
 use std::sync::Arc;
 
-use crate::Index;
 use crate::index::Category;
+use crate::{Error, Index};
 
 /// A data block that can be changed.
 ///
@@ -84,7 +86,7 @@ impl Document {
     pub fn table_mut(&mut self, name: impl AsRef<[u8]>) -> Option<TableMut<'_>> {
         let position = self.index.category_position(name.as_ref())?;
         Some(TableMut {
-            columns: self.index.category_at(position).columns().len(),
+            source: self.index.category_at(position),
             data: &mut self.tables[position],
         })
     }
@@ -159,21 +161,35 @@ impl<'a> Table<'a> {
 /// row and the first column are 0.
 #[derive(Debug)]
 pub struct TableMut<'a> {
-    columns: usize,
+    source: Category<'a>,
     data: &'a mut TableData,
 }
 
 impl TableMut<'_> {
     /// Changes one value.
     ///
+    /// # Errors
+    ///
+    /// Returns an error if no file can hold the value, or if this file has no
+    /// place for it. The table does not change then.
+    ///
     /// # Panics
     ///
     /// Panics if there is no such row or column.
-    pub fn update(&mut self, row: usize, column: usize, value: impl Into<Vec<u8>>) {
-        assert!(column < self.columns, "no column {column}");
+    pub fn update(
+        &mut self,
+        row: usize,
+        column: usize,
+        value: impl Into<Vec<u8>>,
+    ) -> Result<(), Error> {
+        assert!(column < self.source.columns().len(), "no column {column}");
         let value = value.into();
+        self.check(column, &value)?;
         match &mut self.data.rows[row] {
-            Row::Source { changes, .. } => {
+            Row::Source { range, changes } => {
+                if self.source.cell_ranges(range.clone())[column].is_none() {
+                    return Err(Error::NoPosition(self.item_name(column)));
+                }
                 match changes.iter_mut().find(|(changed, _)| *changed == column) {
                     Some((_, old)) => *old = value,
                     None => changes.push((column, value)),
@@ -182,17 +198,28 @@ impl TableMut<'_> {
             Row::New(values) => values[column] = value,
         }
         self.data.changed = true;
+        Ok(())
     }
 
     /// Adds a row at the end.
     ///
+    /// # Errors
+    ///
+    /// Returns an error if no file can hold one of the values. The table does
+    /// not change then.
+    ///
     /// # Panics
     ///
     /// Panics if there is not exactly one value for each column.
-    pub fn insert(&mut self, values: Vec<Vec<u8>>) {
-        assert_eq!(values.len(), self.columns, "one value for each column");
+    pub fn insert(&mut self, values: Vec<Vec<u8>>) -> Result<(), Error> {
+        let columns = self.source.columns().len();
+        assert_eq!(values.len(), columns, "one value for each column");
+        for (column, value) in values.iter().enumerate() {
+            self.check(column, value)?;
+        }
         self.data.rows.push(Row::New(values));
         self.data.changed = true;
+        Ok(())
     }
 
     /// Deletes rows. The numbers are those from before the call, in any order.
@@ -213,6 +240,21 @@ impl TableMut<'_> {
             }
             self.data.changed = true;
         }
+    }
+
+    fn check(&self, column: usize, value: &[u8]) -> Result<(), Error> {
+        if patch::can_write(value) {
+            Ok(())
+        } else {
+            Err(Error::InvalidValue(self.item_name(column)))
+        }
+    }
+
+    /// "category.item", for error messages.
+    fn item_name(&self, column: usize) -> String {
+        let item = self.source.columns().nth(column).unwrap_or_default();
+        let name = [self.source.name(), b".", item].concat();
+        String::from_utf8_lossy(&name).into_owned()
     }
 }
 
@@ -245,11 +287,11 @@ mod tests {
         assert!(!document.is_changed());
 
         let mut foo = document.table_mut("FOO").unwrap();
-        foo.insert(vec!["4".into(), "w".into()]);
-        foo.update(2, 1, "zz");
-        foo.update(1, 1, "first");
-        foo.update(1, 1, "second");
-        foo.update(3, 0, "5");
+        foo.insert(vec!["4".into(), "w".into()]).unwrap();
+        foo.update(2, 1, "zz").unwrap();
+        foo.update(1, 1, "first").unwrap();
+        foo.update(1, 1, "second").unwrap();
+        foo.update(3, 0, "5").unwrap();
         foo.delete([2, 0, 2]);
         assert!(document.is_changed());
         assert_eq!(
@@ -291,9 +333,9 @@ mod tests {
     fn empty_values_and_null_markers_are_null() {
         let mut document = document("data_t\n_a.x 1\n_a.y 2\n_a.z 3\n");
         let mut a = document.table_mut("a").unwrap();
-        a.update(0, 0, "");
-        a.update(0, 1, ".");
-        a.insert(vec!["?".into(), "".into(), "3".into()]);
+        a.update(0, 0, "").unwrap();
+        a.update(0, 1, ".").unwrap();
+        a.insert(vec!["?".into(), "".into(), "3".into()]).unwrap();
         assert_eq!(
             rows(&document, "a"),
             [[None, None, Some("3")], [None, None, Some("3")]]
@@ -304,7 +346,7 @@ mod tests {
     fn a_copy_has_its_own_changes() {
         let original = document("data_t\n_a.x 1\n");
         let mut copy = original.clone();
-        copy.table_mut("a").unwrap().update(0, 0, "2");
+        copy.table_mut("a").unwrap().update(0, 0, "2").unwrap();
         assert_eq!(rows(&original, "a"), [[Some("1")]]);
         assert_eq!(rows(&copy, "a"), [[Some("2")]]);
     }
