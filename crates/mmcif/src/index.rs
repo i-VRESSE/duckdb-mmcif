@@ -31,6 +31,8 @@ struct Entry {
     /// Position in a loop row -> column. Not the same if an item is repeated.
     /// Empty if the category is not a loop.
     loop_columns: Vec<usize>,
+    /// Where `loop_` is.
+    loop_start: usize,
     /// The values of a loop.
     data: Range<usize>,
     /// The values of a category that is not a loop.
@@ -235,6 +237,18 @@ impl<'a> Category<'a> {
         cells
     }
 
+    /// The `loop_` and the tags of a loop. `None` if there is something else on
+    /// their lines.
+    pub(crate) fn loop_header(&self) -> Option<Vec<Range<usize>>> {
+        let header = self.entry.loop_start..self.entry.data.start;
+        Tokenizer::with_range(self.text, header.clone())
+            .map(|token| {
+                let is_header = token.range().start == header.start || token.raw()[0] == b'_';
+                is_header.then(|| token.range())
+            })
+            .collect()
+    }
+
     /// Where the values of a loop are. The end is 0 if the header of the loop has
     /// a second category after this one.
     pub(crate) fn data(&self) -> Range<usize> {
@@ -324,6 +338,8 @@ struct Builder<'a> {
     /// The text up to the end of the block.
     text: &'a [u8],
     state: State,
+    /// Where the last `loop_` is.
+    loop_start: usize,
     current: Option<Entry>,
     categories: Vec<Entry>,
 }
@@ -340,6 +356,7 @@ impl<'a> Builder<'a> {
         Self {
             text,
             state: State::Top,
+            loop_start: 0,
             current: None,
             categories: Vec::new(),
         }
@@ -376,6 +393,7 @@ impl<'a> Builder<'a> {
             self.finish_category();
             if is_loop {
                 self.state = State::LoopHeader;
+                self.loop_start = first;
             }
             return next;
         }
@@ -407,9 +425,11 @@ impl<'a> Builder<'a> {
         let (category, item) = (&name[..dot], &name[dot + 1..]);
 
         if self.state == State::LoopHeader {
+            let loop_start = self.loop_start;
             let entry = self.enter_category(category);
             let column = entry.column(item);
             entry.loop_columns.push(column);
+            entry.loop_start = loop_start;
             // Also correct for an empty loop, which has no first data line.
             entry.data.start = next;
             return next;

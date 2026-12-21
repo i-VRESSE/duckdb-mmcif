@@ -4,9 +4,9 @@
 use std::ops::Range;
 
 use super::{Document, Row, Table};
-use crate::Error;
 use crate::index::{is_keyword, line_start, next_line};
 use crate::tokenizer::is_space;
+use crate::{Error, Tokenizer};
 
 impl Document {
     /// The text of the file, with the changes. It is not compressed.
@@ -118,26 +118,30 @@ impl Patch<'_> {
 
     fn delete_rows(&mut self, table: Table) {
         let mut rows = table.data.deleted.clone();
+        if rows.is_empty() {
+            return;
+        }
         rows.sort_unstable_by_key(|row| row.start);
+        // A loop without rows is not valid CIF: the items after it would be read
+        // as its columns. So the header goes with the last row.
+        let header = match table.row_count() {
+            0 if table.source.is_loop() => table.source.loop_header().unwrap_or_default(),
+            _ => Vec::new(),
+        };
         // Cut the tags and values, not the row: a comment inside it must stay.
         // Tokens with only whitespace between them are cut together.
         let mut run: Option<Range<usize>> = None;
-        for row in rows {
-            let tags = table.source.singles().iter().map(|single| &single.tag);
-            let cells = table.source.cell_ranges(row);
-            let mut tokens: Vec<_> = tags.chain(cells.iter().flatten()).cloned().collect();
-            tokens.retain(|token| !token.is_empty());
-            tokens.sort_unstable_by_key(|token| token.start);
-            for token in tokens {
-                run = match run {
-                    Some(run) if self.is_blank(run.end..token.start) => Some(run.start..token.end),
-                    Some(run) => {
-                        self.cut(run);
-                        Some(token)
-                    }
-                    None => Some(token),
-                };
-            }
+        let text = self.text;
+        let rows = rows.into_iter().map(|row| row_tokens(text, table, row));
+        for token in std::iter::once(header).chain(rows).flatten() {
+            run = match run {
+                Some(run) if self.is_blank(run.end..token.start) => Some(run.start..token.end),
+                Some(run) => {
+                    self.cut(run);
+                    Some(token)
+                }
+                None => Some(token),
+            };
         }
         if let Some(run) = run {
             self.cut(run);
@@ -319,6 +323,21 @@ fn is_blank_in_line(byte: u8) -> bool {
     matches!(byte, b' ' | b'\t' | b'\r')
 }
 
+/// The tags and values of a row, in the order of the file.
+fn row_tokens(text: &[u8], table: Table, row: Range<usize>) -> Vec<Range<usize>> {
+    if table.source.is_loop() {
+        return Tokenizer::with_range(text, row)
+            .map(|token| token.range())
+            .collect();
+    }
+    let tags = table.source.singles().iter().map(|single| &single.tag);
+    let cells = table.source.cell_ranges(row);
+    let mut tokens: Vec<_> = tags.chain(cells.iter().flatten()).cloned().collect();
+    tokens.retain(|token| !token.is_empty());
+    tokens.sort_unstable_by_key(|token| token.start);
+    tokens
+}
+
 fn tag(table: Table, column: &[u8]) -> Vec<u8> {
     [b"_", table.name(), b".", column].concat()
 }
@@ -486,7 +505,6 @@ mod tests {
         assert_eq!(delete(&[1]), "  1 2\n5 6\n");
         assert_eq!(delete(&[0, 1]), "5 6\n");
         assert_eq!(delete(&[1, 2]), "  1 2\n");
-        assert_eq!(delete(&[0, 1, 2]), "");
     }
 
     #[test]
@@ -523,6 +541,27 @@ mod tests {
     }
 
     #[test]
+    fn a_delete_of_all_rows_removes_the_loop() {
+        let before = "data_t\n_x.y 1\n#\nloop_\n_c.x\n# about y\n_c.y\n1 2\n# end\n3 4\n_e.id 5\n";
+        let after = change(before, "c", |c| c.delete([0, 1]));
+        assert_eq!(after, "data_t\n_x.y 1\n#\n# about y\n# end\n_e.id 5\n");
+        assert_eq!(rows(&after, "e"), [some(&["5"])]);
+        // With a new row, the loop stays.
+        let after = change(before, "c", |c| {
+            c.delete([0, 1]);
+            insert(c, &["6", "7"]);
+        });
+        assert_eq!(rows(&after, "c"), [some(&["6", "7"])]);
+        // A loop that was empty before is not touched.
+        let before = "data_t\nloop_\n_c.x\n";
+        let after = change(before, "c", |c| {
+            insert(c, &["1"]);
+            c.delete([0]);
+        });
+        assert_eq!(after, before);
+    }
+
+    #[test]
     fn a_delete_of_single_items_removes_the_tags() {
         let before = "data_t\n#\n_entry.title\n;a long\ntitle\n;\n_entry.id B\n#\n_x.y 1\n";
         let after = change(before, "entry", |entry| entry.delete([0]));
@@ -555,9 +594,9 @@ mod tests {
 
     #[test]
     fn an_insert_works_in_an_empty_loop() {
-        let empty = change("data_t\nloop_\n_e.id\noriginal\n", "e", |e| e.delete([0]));
-        let filled = change(&empty, "e", |e| insert(e, &["new"]));
-        assert_eq!(filled, "data_t\nloop_\n_e.id\nnew\n");
+        let empty = "data_t\nloop_\n_e.id\n";
+        let filled = change(empty, "e", |e| insert(e, &["new"]));
+        assert_eq!(filled, format!("{empty}new\n"));
 
         let before = "data_t\nloop_\n_e.id\n# keep\nloop_\n_other.id\nx\n";
         let after = change(before, "e", |e| insert(e, &["new"]));
