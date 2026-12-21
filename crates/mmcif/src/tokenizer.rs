@@ -15,6 +15,10 @@ pub(crate) fn line_end(text: &[u8], from: usize) -> usize {
     memchr(b'\n', &text[from..]).map_or(text.len(), |n| from + n)
 }
 
+pub(crate) fn is_line_start(text: &[u8], at: usize) -> bool {
+    at == 0 || text[at - 1] == b'\n'
+}
+
 /// The end of a text field that starts at `start`: after the `;` of the next
 /// line that starts with one.
 pub(crate) fn text_field_end(text: &[u8], start: usize) -> usize {
@@ -163,7 +167,7 @@ impl<'a> Iterator for Tokenizer<'a> {
         let end = match self.text.get(start)? {
             b'\'' | b'"' => self.quoted_end(start),
             // Only a ';' at the start of a line opens a text field.
-            b';' if start == 0 || self.text[start - 1] == b'\n' => text_field_end(self.text, start),
+            b';' if is_line_start(self.text, start) => text_field_end(self.text, start),
             _ => word_end(self.text, start),
         };
         self.pos = end;

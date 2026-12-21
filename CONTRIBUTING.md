@@ -54,7 +54,7 @@ curl -o test/data/1amb_updated.cif https://www.ebi.ac.uk/pdbe/entry-files/downlo
 
 - `src/` — extension sources
 - `modules/` — vendored RCSB `cpp-cif-parser` / `cpp-cif-file` core libraries
-- `dict/` — bundled dictionary types, relationships, documentation and category metadata
+- `crates/mmcif/dict/` — bundled dictionary types, relationships, documentation and category metadata
 - `test/sql/`, `test/data/` — SQLLogic tests and fixtures
 - `test/cpp/` — C++ Catch unit tests (run with `make test_cpp`)
 - `scripts/` — helper scripts (e.g. `mmcif_relationships_diagram.py`, which regenerates `docs/diagrams/pdbx.svg`)
@@ -69,7 +69,7 @@ See [docs/UPDATING.md](docs/UPDATING.md).
 
 The extension embeds combined type, relationship and documentation indexes for
 PDBx/mmCIF v5, IHMCIF, flrCIF, 3DEM and ModelCIF. Builds and queries never download or parse
-source dictionaries. `dict/sources.json` pins the source versions, URLs and
+source dictionaries. `crates/mmcif/dict/sources.json` pins the source versions, URLs and
 SHA-256 checksums; the generator uses only Python's standard library.
 
 1. Download all sources in the manifest to a local directory:
@@ -81,7 +81,7 @@ SHA-256 checksums; the generator uses only Python's standard library.
    from pathlib import Path
    from urllib.request import urlopen
 
-   for source in json.loads(Path("dict/sources.json").read_text())["sources"]:
+   for source in json.loads(Path("crates/mmcif/dict/sources.json").read_text())["sources"]:
        with urlopen(source["url"]) as response:
            Path(".scratch/dictionaries", source["filename"]).write_bytes(response.read())
    PYTHON

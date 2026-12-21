@@ -180,7 +180,7 @@ fn key(name: impl AsRef<[u8]>) -> Vec<u8> {
     name.as_ref().to_ascii_lowercase()
 }
 
-fn item_name(category: &[u8], item: &[u8]) -> Vec<u8> {
+pub(crate) fn item_name(category: &[u8], item: &[u8]) -> Vec<u8> {
     [b"_", category, b".", item].concat()
 }
 

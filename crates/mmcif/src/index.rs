@@ -223,6 +223,18 @@ impl<'a> Category<'a> {
         self.rows_in(range).next().expect("the range has a row")
     }
 
+    /// Whether the row at `range` has a place for a value in `column`. It reads
+    /// no more of the row than necessary.
+    pub(crate) fn has_cell(&self, range: Range<usize>, column: usize) -> bool {
+        if !self.is_loop() {
+            return self.singles().iter().any(|single| single.column == column);
+        }
+        let mut columns = self.entry.loop_columns.iter();
+        columns
+            .position(|&at| at == column)
+            .is_some_and(|n| Tokenizer::with_range(self.text, range).nth(n).is_some())
+    }
+
     /// Where the cells of the row at `range` are. An empty range is the place for
     /// a value that is not there.
     pub(crate) fn cell_ranges(&self, range: Range<usize>) -> Vec<Option<Range<usize>>> {
@@ -275,6 +287,8 @@ impl<'a> Category<'a> {
 pub struct Rows<'a> {
     category: Category<'a>,
     tokens: Tokenizer<'a>,
+    /// Only for a category that is not a loop. A loop is done when it has no
+    /// more tokens.
     done: bool,
 }
 
@@ -290,7 +304,6 @@ impl<'a> Iterator for Rows<'a> {
         if entry.is_loop() {
             for (position, &column) in entry.loop_columns.iter().enumerate() {
                 let Some(token) = self.tokens.next() else {
-                    self.done = true;
                     if position == 0 {
                         return None;
                     }
@@ -518,7 +531,7 @@ pub(crate) fn next_line(text: &[u8], at: usize) -> usize {
 }
 
 /// The start of the line at `at`.
-pub(crate) fn line_start(text: &[u8], at: usize) -> usize {
+fn line_start(text: &[u8], at: usize) -> usize {
     memchr::memrchr(b'\n', &text[..at]).map_or(0, |newline| newline + 1)
 }
 

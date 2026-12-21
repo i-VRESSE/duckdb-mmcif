@@ -36,26 +36,27 @@ include_directories(crates/mmcif-ffi/include)
 # Embed the checked-in gzip'd dictionary artifacts into mmcif_dict_data.hpp so
 # the extension has no runtime data-file dependency. The header is generated
 # into ${MMCIF_GEN}, which is on the include path above.
+set(MMCIF_DICT_DIR ${CMAKE_CURRENT_SOURCE_DIR}/crates/mmcif/dict)
 add_custom_command(
   OUTPUT ${MMCIF_GEN}/mmcif_dict_data.hpp
   COMMAND
     ${CMAKE_COMMAND} -E env python3
     ${CMAKE_CURRENT_SOURCE_DIR}/scripts/embed_artifact.py
     ${MMCIF_GEN}/mmcif_dict_data.hpp
-    ${CMAKE_CURRENT_SOURCE_DIR}/crates/mmcif/dict/mmcif_type_index.tsv.gz
+    ${MMCIF_DICT_DIR}/mmcif_type_index.tsv.gz
     MMCIFF_TYPE_INDEX_GZ
-    ${CMAKE_CURRENT_SOURCE_DIR}/crates/mmcif/dict/mmcif_relationships.tsv.gz
+    ${MMCIF_DICT_DIR}/mmcif_relationships.tsv.gz
     MMCIFF_RELATIONSHIPS_GZ
-    ${CMAKE_CURRENT_SOURCE_DIR}/crates/mmcif/dict/mmcif_documentation.tsv.gz
+    ${MMCIF_DICT_DIR}/mmcif_documentation.tsv.gz
     MMCIFF_DOCUMENTATION_GZ
-    ${CMAKE_CURRENT_SOURCE_DIR}/crates/mmcif/dict/mmcif_categories.tsv.gz
+    ${MMCIF_DICT_DIR}/mmcif_categories.tsv.gz
     MMCIFF_CATEGORIES_GZ
   DEPENDS
     ${CMAKE_CURRENT_SOURCE_DIR}/scripts/embed_artifact.py
-    ${CMAKE_CURRENT_SOURCE_DIR}/crates/mmcif/dict/mmcif_type_index.tsv.gz
-    ${CMAKE_CURRENT_SOURCE_DIR}/crates/mmcif/dict/mmcif_relationships.tsv.gz
-    ${CMAKE_CURRENT_SOURCE_DIR}/crates/mmcif/dict/mmcif_documentation.tsv.gz
-    ${CMAKE_CURRENT_SOURCE_DIR}/crates/mmcif/dict/mmcif_categories.tsv.gz
+    ${MMCIF_DICT_DIR}/mmcif_type_index.tsv.gz
+    ${MMCIF_DICT_DIR}/mmcif_relationships.tsv.gz
+    ${MMCIF_DICT_DIR}/mmcif_documentation.tsv.gz
+    ${MMCIF_DICT_DIR}/mmcif_categories.tsv.gz
   COMMENT "embedding mmcif dictionary artifacts"
   VERBATIM)
 

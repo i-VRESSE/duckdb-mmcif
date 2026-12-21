@@ -187,7 +187,7 @@ impl TableMut<'_> {
         self.check(column, &value)?;
         match &mut self.data.rows[row] {
             Row::Source { range, changes } => {
-                if self.source.cell_ranges(range.clone())[column].is_none() {
+                if !self.source.has_cell(range.clone(), column) {
                     return Err(Error::NoPosition(self.item_name(column)));
                 }
                 match changes.iter_mut().find(|(changed, _)| *changed == column) {
@@ -265,12 +265,12 @@ impl TableMut<'_> {
 mod tests {
     use super::*;
 
-    fn document(text: &str) -> Document {
+    pub(super) fn document(text: &str) -> Document {
         Document::new(Arc::new(Index::new(text.into()).unwrap()))
     }
 
     /// All rows of a table. Null is `None`.
-    fn rows<'a>(document: &'a Document, table: &str) -> Vec<Vec<Option<&'a str>>> {
+    pub(super) fn rows<'a>(document: &'a Document, table: &str) -> Vec<Vec<Option<&'a str>>> {
         let table = document.table(table).unwrap();
         (0..table.row_count())
             .map(|row| {

@@ -56,7 +56,7 @@ FROM atom_site
 WHERE type_symbol = 'ZN';
 ```
 
-Column types are inferred from the combined dictionary (`dict/mmcif_type_index.tsv.gz`):
+Column types are inferred from the combined dictionary (`crates/mmcif/dict/mmcif_type_index.tsv.gz`):
 
 ```sql
 DESCRIBE atom_site;

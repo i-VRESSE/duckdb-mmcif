@@ -4,8 +4,9 @@
 use std::ops::Range;
 
 use super::{Document, Row, Table};
-use crate::index::{is_keyword, line_start, next_line};
-use crate::tokenizer::is_space;
+use crate::dictionary::item_name;
+use crate::index::{is_keyword, next_line};
+use crate::tokenizer::{is_line_start, is_space};
 use crate::{Error, Tokenizer};
 
 impl Document {
@@ -39,7 +40,7 @@ fn form(value: &[u8]) -> Option<Form> {
     let (single, double) = (has(b'\''), has(b'"'));
     if has(b'\n') || (single && double) {
         // A line that starts with ';' ends a text field.
-        let ends_early = value.starts_with(b";") || value.windows(2).any(|pair| pair == b"\n;");
+        let ends_early = value.starts_with(b";") || memchr::memmem::find(value, b"\n;").is_some();
         return (!ends_early).then_some(Form::TextField);
     }
     // CIF allows quotes inside a bare word, but wwPDB files always quote such
@@ -88,7 +89,8 @@ impl Patch<'_> {
     fn apply(mut self) -> Result<Vec<u8>, Error> {
         // Stable: edits at the same place stay in the order of `add_table`.
         self.edits.sort_by_key(|edit| edit.range.start);
-        let mut result = Vec::with_capacity(self.text.len());
+        let added: usize = self.edits.iter().map(|edit| edit.text.len()).sum();
+        let mut result = Vec::with_capacity(self.text.len() + added);
         let mut position = 0;
         for Edit { range, text } in self.edits {
             if range.start < position {
@@ -107,12 +109,15 @@ impl Patch<'_> {
         // More than one row needs a loop, also if the file has single items.
         let to_loop = !table.source.is_loop() && table.row_count() > 1;
         // Rows of the file are always before new rows.
-        let has_source_row = matches!(table.data.rows.first(), Some(Row::Source { .. }));
-        if to_loop && has_source_row {
-            self.turn_into_loop(table);
+        let source_changes = match table.data.rows.first() {
+            Some(Row::Source { changes, .. }) => Some(changes),
+            _ => None,
+        };
+        if let (true, Some(changes)) = (to_loop, source_changes) {
+            self.turn_into_loop(table, changes);
         }
         self.update_values(table);
-        self.insert_rows(table, to_loop, to_loop && !has_source_row);
+        self.insert_rows(table, to_loop, to_loop && source_changes.is_none());
     }
 
     fn delete_rows(&mut self, table: Table) {
@@ -131,8 +136,10 @@ impl Patch<'_> {
         // Tokens with only whitespace between them are cut together.
         let mut run: Option<Range<usize>> = None;
         let text = self.text;
-        let rows = rows.into_iter().map(|row| row_tokens(text, table, row));
-        for token in std::iter::once(header).chain(rows).flatten() {
+        let tokens = rows
+            .into_iter()
+            .flat_map(|row| row_tokens(text, table, row));
+        for token in header.into_iter().chain(tokens) {
             run = match run {
                 Some(run) if self.is_blank(run.end..token.start) => Some(run.start..token.end),
                 Some(run) => {
@@ -155,14 +162,14 @@ impl Patch<'_> {
     /// a line with them, it cuts one separator too.
     fn cut(&mut self, run: Range<usize>) {
         let text = self.text;
-        let blanks = |bytes: &mut dyn Iterator<Item = &u8>| {
-            bytes.take_while(|byte| is_blank_in_line(**byte)).count()
-        };
-        let before = run.start - blanks(&mut text[..run.start].iter().rev());
-        let starts_line = before == 0 || text[before - 1] == b'\n';
+        let before = text[..run.start]
+            .iter()
+            .rposition(|&byte| !is_blank_in_line(byte))
+            .map_or(0, |last| last + 1);
+        let starts_line = is_line_start(text, before);
         let mut after = run.end;
         if text[after - 1] != b'\n' {
-            after += blanks(&mut text[after..].iter());
+            after = skip_blanks(text, after);
         }
         let ends_line = after == text.len() || text[after] == b'\n' || text[after - 1] == b'\n';
 
@@ -184,11 +191,8 @@ impl Patch<'_> {
 
     /// Turns single items into a loop with one row. The values stay in place,
     /// and only the tags move.
-    fn turn_into_loop(&mut self, table: Table) {
+    fn turn_into_loop(&mut self, table: Table, changes: &[(usize, Vec<u8>)]) {
         let text = self.text;
-        let Row::Source { changes, .. } = &table.data.rows[0] else {
-            return;
-        };
         let singles = table.source.singles();
         let start = singles[0].tag.start;
         self.edit(start..start, loop_header(table, self.line_ending_at(start)));
@@ -197,9 +201,7 @@ impl Patch<'_> {
             let mut end = tag.end;
             if !value.is_empty() && value.start >= next_line(text, tag.start) {
                 // The tag has its own line, which must not become a blank line.
-                while end < text.len() && is_blank_in_line(text[end]) {
-                    end += 1;
-                }
+                end = skip_blanks(text, end);
                 if text.get(end) == Some(&b'\n') {
                     end += 1;
                 }
@@ -223,17 +225,19 @@ impl Patch<'_> {
             let cells = table.source.cell_ranges(range.clone());
             for (column, value) in changes {
                 let cell = cells[*column].clone().expect("update checks the position");
-                let starts_line = line_start(self.text, cell.start) == cell.start;
-                let mut line = Line::new(starts_line, self.line_ending_at(cell.start));
+                let before = if cell.is_empty() {
+                    End::Token // there was no value: the tag is directly before
+                } else if is_line_start(self.text, cell.start) {
+                    End::LineStart
+                } else {
+                    End::Space
+                };
+                let mut line = Line::new(before, self.line_ending_at(cell.start));
                 line.value(value);
-                let mut new = line.text;
-                if cell.is_empty() && !line.after_text_field {
-                    new.insert(0, b' '); // there was no value: add space after the tag
+                if line.end == End::TextField && self.has_more_on_line(cell.end) {
+                    line.finish();
                 }
-                if line.after_text_field && self.has_more_on_line(cell.end) {
-                    new.extend(line.ending);
-                }
-                self.edit(cell, new);
+                self.edit(cell, line.text);
             }
         }
     }
@@ -253,28 +257,26 @@ impl Patch<'_> {
         }
         let at = self.insert_position(table);
         let ending = line_ending_before(self.text, at);
-        let mut new = Vec::new();
-        if self.text[at - 1] != b'\n' {
-            new.extend(ending); // the last line of the file has no newline
+        let mut line = Line::new(End::LineStart, ending);
+        if !is_line_start(self.text, at) {
+            line.text.extend(ending); // the last line of the file has no newline
         }
         if with_header {
-            new.extend(loop_header(table, ending));
+            line.text.extend(loop_header(table, ending));
         }
         for values in new_rows {
-            let mut line = Line::new(true, ending);
             if as_loop || table.source.is_loop() {
                 values.iter().for_each(|value| line.value(value));
                 line.finish();
             } else {
                 for (column, value) in table.columns().zip(values) {
-                    line.token(&tag(table, column));
+                    line.token(&item_name(table.name(), column));
                     line.value(value);
                     line.finish();
                 }
             }
-            new.extend(line.text);
         }
-        self.edit(at..at, new);
+        self.edit(at..at, line.text);
     }
 
     /// Where new rows go: the line after the last row that the file had, also if
@@ -298,9 +300,8 @@ impl Patch<'_> {
     }
 
     fn has_more_on_line(&self, at: usize) -> bool {
-        self.text[at..next_line(self.text, at)]
-            .iter()
-            .any(|&byte| byte != b'\n' && !is_blank_in_line(byte))
+        let next = self.text.get(skip_blanks(self.text, at));
+        next.is_some_and(|&byte| byte != b'\n')
     }
 
     /// The line ending of the line at `at`.
@@ -319,32 +320,41 @@ fn line_ending_before(text: &[u8], at: usize) -> &'static [u8] {
 }
 
 fn is_blank_in_line(byte: u8) -> bool {
-    matches!(byte, b' ' | b'\t' | b'\r')
+    byte != b'\n' && is_space(byte)
+}
+
+/// The first position at or after `at` that is not a blank in the line.
+fn skip_blanks(text: &[u8], at: usize) -> usize {
+    text[at..]
+        .iter()
+        .position(|&byte| !is_blank_in_line(byte))
+        .map_or(text.len(), |n| at + n)
 }
 
 /// The tags and values of a row, in the order of the file.
-fn row_tokens(text: &[u8], table: Table, row: Range<usize>) -> Vec<Range<usize>> {
-    if table.source.is_loop() {
-        return Tokenizer::with_range(text, row)
-            .map(|token| token.range())
-            .collect();
-    }
-    let tags = table.source.singles().iter().map(|single| &single.tag);
-    let cells = table.source.cell_ranges(row);
-    let mut tokens: Vec<_> = tags.chain(cells.iter().flatten()).cloned().collect();
-    tokens.retain(|token| !token.is_empty());
-    tokens.sort_unstable_by_key(|token| token.start);
-    tokens
-}
-
-fn tag(table: Table, column: &[u8]) -> Vec<u8> {
-    [b"_", table.name(), b".", column].concat()
+fn row_tokens<'a>(
+    text: &'a [u8],
+    table: Table<'a>,
+    row: Range<usize>,
+) -> impl Iterator<Item = Range<usize>> + use<'a> {
+    let is_loop = table.source.is_loop();
+    let in_loop = is_loop.then(|| Tokenizer::with_range(text, row));
+    // A loop has no singles, so only one of the two parts has tokens.
+    let singles = table.source.singles().iter();
+    let in_singles = singles
+        .flat_map(|single| [single.tag.clone(), single.value.clone()])
+        .filter(|token| !token.is_empty());
+    in_loop
+        .into_iter()
+        .flatten()
+        .map(|token| token.range())
+        .chain(in_singles)
 }
 
 fn loop_header(table: Table, ending: &[u8]) -> Vec<u8> {
     let mut header = [b"loop_", ending].concat();
     for column in table.columns() {
-        header.extend(tag(table, column));
+        header.extend(item_name(table.name(), column));
         header.extend(ending);
     }
     header
@@ -354,20 +364,24 @@ fn loop_header(table: Table, ending: &[u8]) -> Vec<u8> {
 struct Line {
     text: Vec<u8>,
     ending: &'static [u8],
-    at_line_start: bool,
-    /// The next token needs a space before it.
-    needs_space: bool,
-    after_text_field: bool,
+    end: End,
+}
+
+/// What is before the next token.
+#[derive(Clone, Copy, PartialEq)]
+enum End {
+    LineStart,
+    Space,
+    Token,
+    TextField,
 }
 
 impl Line {
-    fn new(at_line_start: bool, ending: &'static [u8]) -> Self {
+    fn new(end: End, ending: &'static [u8]) -> Self {
         Self {
             text: Vec::new(),
             ending,
-            at_line_start,
-            needs_space: false,
-            after_text_field: false,
+            end,
         }
     }
 
@@ -377,7 +391,11 @@ impl Line {
         }
         match form(value).expect("update and insert check the value") {
             Form::Bare => self.token(value),
-            Form::Quoted(quote) => self.token(&[&[quote], value, &[quote]].concat()),
+            Form::Quoted(quote) => {
+                self.token(&[quote]);
+                self.text.extend(value);
+                self.text.push(quote);
+            }
             Form::TextField => {
                 self.finish();
                 self.text.push(b';');
@@ -389,33 +407,27 @@ impl Line {
                     _ => self.ending,
                 });
                 self.text.push(b';');
-                self.at_line_start = false;
-                self.after_text_field = true;
+                self.end = End::TextField;
             }
         }
     }
 
     fn token(&mut self, token: &[u8]) {
-        // Some readers lose a value after the ';' that closes a text field.
-        if self.after_text_field {
-            self.finish();
-        }
-        if self.needs_space {
-            self.text.push(b' ');
+        match self.end {
+            End::LineStart | End::Space => {}
+            End::Token => self.text.push(b' '),
+            // Some readers lose a value after the ';' that closes a text field.
+            End::TextField => self.finish(),
         }
         self.text.extend(token);
-        self.at_line_start = false;
-        self.needs_space = true;
+        self.end = End::Token;
     }
 
     /// Ends the line, unless nothing is on it.
     fn finish(&mut self) {
-        if !self.at_line_start {
+        if self.end != End::LineStart {
             self.text.extend(self.ending);
-            *self = Self {
-                text: std::mem::take(&mut self.text),
-                ..Self::new(true, self.ending)
-            };
+            self.end = End::LineStart;
         }
     }
 }
@@ -425,14 +437,11 @@ mod tests {
     use std::sync::Arc;
 
     use super::*;
+    use crate::document::tests::{self, document};
     use crate::{Index, TableMut};
 
     const ATOMS: &str = "# top comment\ndata_test\n#\nloop_\n_atom.id\n_atom.name\n\
                          1 alpha\n2 beta\n# trailing comment\n";
-
-    fn document(text: &str) -> Document {
-        Document::new(Arc::new(Index::new(text.into()).unwrap()))
-    }
 
     fn text(document: &Document) -> String {
         String::from_utf8(document.to_bytes().unwrap()).unwrap()
@@ -452,15 +461,9 @@ mod tests {
 
     /// The rows of a table, after the text is read again.
     fn rows(text: &str, table: &str) -> Vec<Vec<Option<String>>> {
-        let document = document(text);
-        let table = document.table(table).unwrap();
-        (0..table.row_count())
-            .map(|row| {
-                let values = table.row(row).into_iter();
-                values
-                    .map(|v| v.map(|v| String::from_utf8(v.into()).unwrap()))
-                    .collect()
-            })
+        tests::rows(&document(text), table)
+            .into_iter()
+            .map(|row| row.into_iter().map(|v| v.map(str::to_owned)).collect())
             .collect()
     }
 
@@ -574,6 +577,10 @@ mod tests {
         let before = "data_t\n_entry.id\n# comment\n\noriginal\n_other.id keep\n";
         let after = change(before, "entry", |entry| entry.delete([0]));
         assert_eq!(after, "data_t\n# comment\n\n_other.id keep\n");
+
+        // An item that is there two times goes away with both values.
+        let after = change("data_t\n_a.x 1\n_a.x 2\n_b.y 3\n", "a", |a| a.delete([0]));
+        assert_eq!(after, "data_t\n_b.y 3\n");
     }
 
     #[test]
